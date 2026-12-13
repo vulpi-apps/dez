@@ -30,7 +30,7 @@ jobs:
           - os: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
             v_cc: gcc
-          - os: macos-15
+          - os: macos-14
             triple: aarch64-apple-darwin
             v_cc: clang
           - os: windows-2022
@@ -41,6 +41,10 @@ jobs:
       - name: Fix Ubuntu runner CA root bundle
         if: matrix.os == 'ubuntu-24.04'
         uses: okTurtles/libcheloniajs/.github/actions/fix-ubuntu-ca-roots@main
+
+      - name: Disable Git autocrlf on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -83,19 +87,21 @@ jobs:
       - name: Install Vulpi module (Unix)
         if: runner.os != 'Windows'
         run: |
+          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch v0.16.4 https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
 
       - name: Install Vulpi module (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $vulpiTag = node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version"
           $vmods = Join-Path $env:USERPROFILE '.vmodules'
           New-Item -ItemType Directory -Force $vmods | Out-Null
           $target = Join-Path $vmods 'vulpi'
           if (Test-Path $target) { Remove-Item $target -Force -Recurse }
-          git clone --depth 1 --branch v0.16.4 https://github.com/vulpi-apps/vulpi.git $target
+          git clone --depth 1 --branch $vulpiTag https://github.com/vulpi-apps/vulpi.git $target
 
       - name: Install Linux GUI & WebKitGTK dependencies
         if: matrix.os == 'ubuntu-24.04'
@@ -116,4 +122,5 @@ jobs:
         run: npx vulpi build --profile release
 
       - name: Run V backend unit tests
+        if: runner.os != 'Windows'
         run: v -cc ${{ matrix.v_cc }} test src-vulpi

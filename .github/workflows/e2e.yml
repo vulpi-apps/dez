@@ -73,9 +73,10 @@ jobs:
 
       - name: Install Vulpi module
         run: |
+          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch v0.16.4 https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
 
       # dbus-daemon and python3-gi run the fake notification server of
       # tests/e2e/harness/notificationServer.py. WebKitGTK plays sound and
