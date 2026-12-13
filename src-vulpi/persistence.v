@@ -55,7 +55,7 @@ pub fn (e AppFileEntry) to_json() string {
 
 pub struct TreeEntry {
 pub:
-	name       string
+	path       string
 	kind       string
 	size       u64
 	updated_at ?u64
@@ -63,7 +63,7 @@ pub:
 
 pub fn (e TreeEntry) to_json() string {
 	updated_json := if ts := e.updated_at { '${ts}' } else { 'null' }
-	return '{"name":${json_quote(e.name)},"kind":${json_quote(e.kind)},"size":${e.size},"updatedAt":${updated_json}}'
+	return '{"path":${json_quote(e.path)},"kind":${json_quote(e.kind)},"size":${e.size},"updatedAt":${updated_json}}'
 }
 
 pub struct FileTree {
@@ -533,7 +533,7 @@ fn validate_utf8_bytes(data []u8) !string {
 fn resolve_checked_path(root FileRoot, relative string) !(string, []string, string) {
 	base := root_dir(root)!
 	parts := split_relative_path(relative)!
-	if root != .resource && has_link_below(base, parts)! {
+	if is_program_owned(root, parts) && has_link_below(base, parts)! {
 		return error('Symlinks are not allowed.')
 	}
 	mut full := base
@@ -543,13 +543,54 @@ fn resolve_checked_path(root FileRoot, relative string) !(string, []string, stri
 	return base, parts, full
 }
 
+pub fn dez_link_roots() []string {
+	mut roots := []string{}
+	if c := cache_dir() {
+		roots << c
+	}
+	if a := app_data_dir() {
+		for f in program_owned_folders {
+			roots << os.join_path(a, f)
+		}
+	}
+	return roots
+}
+
+pub fn path_is_within(root string, path string) bool {
+	nr := root.trim_right('/')
+	if nr.len == 0 {
+		return false
+	}
+	return path == nr || path.starts_with('${nr}/')
+}
+
+pub fn through_link_roots(roots []string, path string) !bool {
+	for r in roots {
+		if path_is_within(r, path) {
+			if has_link_below_path(r, path)! {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+pub fn path_is_below_link_roots(roots []string, path string) bool {
+	for r in roots {
+		if path_is_within(r, path) {
+			return true
+		}
+	}
+	return false
+}
+
 // --- Conversation CRUD ---
 
 fn conversation_file_path(id string) !(string, string, string) {
 	clean_id := sanitize_id(id)!
 	app_dir := app_data_dir()!
 	conv_dir := os.join_path(app_dir, conversations_dir)
-	target := os.join_path(conv_dir, '${clean_id}.json')
+	target := os.join_path(conv_dir, '${clean_id}.md')
 	return app_dir, clean_id, target
 }
 
@@ -558,7 +599,7 @@ pub fn save_conversation_file(id string, content string) ! {
 		return error('Conversation exceeds maximum allowed size.')
 	}
 	app_dir, clean_id, target := conversation_file_path(id)!
-	if has_link_below(app_dir, [conversations_dir, '${clean_id}.json'])! {
+	if has_link_below(app_dir, [conversations_dir, '${clean_id}.md'])! {
 		return error('Symlinks are not allowed.')
 	}
 	write_private_file(target, content.bytes())!
@@ -571,7 +612,7 @@ pub:
 
 pub fn load_conversation_file(id string) !OptionalConversation {
 	app_dir, clean_id, target := conversation_file_path(id)!
-	if has_link_below(app_dir, [conversations_dir, '${clean_id}.json'])! {
+	if has_link_below(app_dir, [conversations_dir, '${clean_id}.md'])! {
 		return error('Symlinks are not allowed.')
 	}
 	st := posix_lstat(target)!
@@ -607,10 +648,10 @@ pub fn list_conversation_files(include_content bool) ![]ConversationFile {
 	entries := os.ls(conv_dir)!
 	mut out := []ConversationFile{}
 	for name in entries {
-		if !name.ends_with('.json') {
+		if !name.ends_with('.md') {
 			continue
 		}
-		raw_id := name[..name.len - 5]
+		raw_id := name[..name.len - 3]
 		clean_id := sanitize_id(raw_id) or { continue }
 		full := os.join_path(conv_dir, name)
 		st := posix_lstat(full) or { continue }
@@ -634,7 +675,7 @@ pub fn list_conversation_files(include_content bool) ![]ConversationFile {
 
 pub fn delete_conversation_file(id string) ! {
 	app_dir, clean_id, target := conversation_file_path(id)!
-	if has_link_below(app_dir, [conversations_dir, '${clean_id}.json'])! {
+	if has_link_below(app_dir, [conversations_dir, '${clean_id}.md'])! {
 		return error('Symlinks are not allowed.')
 	}
 	st := posix_lstat(target)!
@@ -656,10 +697,7 @@ pub fn save_app_file_bytes(root FileRoot, relative string, data []u8) ! {
 	if u64(data.len) > max_app_file_bytes {
 		return error('File exceeds maximum allowed size.')
 	}
-	_, parts, full := resolve_checked_path(root, relative)!
-	if root == .app && (!is_program_owned(root, parts) || parts.len < 2) {
-		return error('Cannot write outside program-owned folders.')
-	}
+	_, _, full := resolve_checked_path(root, relative)!
 	write_private_file(full, data)!
 }
 
@@ -668,14 +706,47 @@ pub fn save_app_file_text(root FileRoot, relative string, content string) ! {
 }
 
 pub fn load_app_file_bytes_checked(root FileRoot, relative string, max_bytes u64) ![]u8 {
-	_, _, full := resolve_checked_path(root, relative)!
-	follow := root == .resource
+	_, parts, full := resolve_checked_path(root, relative)!
+	follow := !is_program_owned(root, parts)
 	return read_plain_file_bytes(full, max_bytes, follow)
 }
 
 pub fn load_app_file_text(root FileRoot, relative string) !string {
-	data := load_app_file_bytes_checked(root, relative, max_app_file_bytes)!
-	return validate_utf8_bytes(data)
+	_, parts, full := resolve_checked_path(root, relative)!
+	st := posix_lstat(full)!
+	if !st.exists {
+		return ''
+	}
+	follow := !is_program_owned(root, parts)
+	data := read_plain_file_bytes(full, max_app_file_bytes, follow) or {
+		if err.msg().contains('not found') {
+			return ''
+		}
+		return err
+	}
+	return validate_utf8_bytes(data) or { '' }
+}
+
+fn unlock_folders_recursive(root_path string) {
+	$if !windows {
+		mut stack := [root_path]
+		for stack.len > 0 {
+			dir := stack.pop()
+			st := posix_lstat(dir) or { continue }
+			if !st.exists || st.is_lnk || !st.is_dir {
+				continue
+			}
+			_ = C.chmod(&char(dir.str), u32(0o700))
+			items := os.ls(dir) or { continue }
+			for item in items {
+				full := os.join_path(dir, item)
+				cst := posix_lstat(full) or { continue }
+				if cst.exists && !cst.is_lnk && cst.is_dir {
+					stack << full
+				}
+			}
+		}
+	}
 }
 
 fn remove_tree_no_links(path string) ! {
@@ -687,6 +758,7 @@ fn remove_tree_no_links(path string) ! {
 		return error('Refusing to follow symlink during delete.')
 	}
 	if st.is_dir {
+		unlock_folders_recursive(path)
 		items := os.ls(path)!
 		for item in items {
 			remove_tree_no_links(os.join_path(path, item))!
@@ -697,8 +769,22 @@ fn remove_tree_no_links(path string) ! {
 	}
 }
 
-pub fn delete_app_file(root FileRoot, relative string) ! {
+pub fn delete_app_file(root FileRoot, relative string, folder bool) ! {
+	if root == .resource {
+		return error('Cannot modify resource root.')
+	}
 	_, parts, full := resolve_checked_path(root, relative)!
+	st := posix_lstat(full)!
+	if !st.exists {
+		return
+	}
+	if !folder {
+		if st.is_dir {
+			return error('Cannot delete folder without folder=true.')
+		}
+		os.rm(full)!
+		return
+	}
 	if !allows_folder_change(root, parts) {
 		return error('Cannot delete outside program-owned folders.')
 	}
@@ -710,53 +796,65 @@ pub fn create_folder(root FileRoot, relative string) ! {
 		return error('Cannot modify resource root.')
 	}
 	_, parts, full := resolve_checked_path(root, relative)!
-	if root == .app && !is_program_owned(root, parts) {
+	if !allows_folder_change(root, parts) {
 		return error('Cannot create folder outside program-owned folders.')
 	}
 	make_private_folder(full)!
 }
 
-fn copy_tree_private(src string, dst string) ! {
-	st := posix_lstat(src)!
-	if !st.exists || st.is_lnk {
-		return error('Symlinks cannot be moved.')
+pub fn move_app_file(from_root FileRoot, from_rel string, to_root FileRoot, to_rel string) ! {
+	if from_root == .resource || to_root == .resource {
+		return error('Cannot move files to or from resource root.')
 	}
-	if st.is_dir {
-		make_private_folder(dst)!
-		items := os.ls(src)!
-		for item in items {
-			copy_tree_private(os.join_path(src, item), os.join_path(dst, item))!
-		}
-	} else if st.is_reg {
-		data := read_plain_file_bytes(src, max_app_file_bytes, false)!
-		write_private_file(dst, data)!
-	} else {
-		return error('Cannot move special file.')
-	}
-}
-
-pub fn move_app_file(root FileRoot, from_rel string, to_rel string) ! {
-	base, from_parts, from_full := resolve_checked_path(root, from_rel)!
-	_, to_parts, to_full := resolve_checked_path(root, to_rel)!
-	if !allows_folder_change(root, from_parts) || !allows_folder_change(root, to_parts) {
-		return error('Cannot move outside program-owned folders.')
-	}
-	if from_rel == to_rel {
+	_, from_parts, from_full := resolve_checked_path(from_root, from_rel)!
+	_, to_parts, to_full := resolve_checked_path(to_root, to_rel)!
+	if from_root == to_root && from_rel == to_rel {
 		return
-	}
-	if to_rel.starts_with('${from_rel}/') {
-		return error('Cannot move a folder into itself.')
-	}
-	if has_link_below(base, from_parts)! || has_link_below(base, to_parts)! {
-		return error('Symlinks are not allowed.')
 	}
 	src_st := posix_lstat(from_full)!
 	if !src_st.exists {
 		return error('Source path does not exist.')
 	}
+
+	if src_st.is_dir {
+		if !allows_folder_change(from_root, from_parts)
+			|| !allows_folder_change(to_root, to_parts) {
+			return error('Cannot move folder outside program-owned folders.')
+		}
+		if to_full == from_full || to_full.starts_with('${from_full}/') {
+			return error('Cannot move a folder into itself.')
+		}
+		dst_st := posix_lstat(to_full)!
+		if dst_st.exists {
+			return error('Destination folder already exists.')
+		}
+		$if !windows {
+			if C.chmod(&char(from_full.str), u32(0o700)) != 0 {
+				return error(posix_err_msg('Failed to set folder permissions', posix_errno()))
+			}
+		}
+		make_private_folder(os.dir(to_full))!
+		$if windows {
+			os.mv(from_full, to_full)!
+		} $else {
+			if C.rename(&char(from_full.str), &char(to_full.str)) != 0 {
+				return error(posix_err_msg('Failed to move folder', posix_errno()))
+			}
+		}
+		return
+	}
+
+	if src_st.is_lnk || !src_st.is_reg {
+		return error('Source is not a plain file.')
+	}
+	$if !windows {
+		if C.chmod(&char(from_full.str), u32(0o600)) != 0 {
+			return error(posix_err_msg('Failed to set file permissions', posix_errno()))
+		}
+	}
 	dst_st := posix_lstat(to_full)!
-	if dst_st.exists {
-		return error('Destination path already exists.')
+	if dst_st.exists && (dst_st.is_lnk || dst_st.is_dir) {
+		return error('Destination cannot be replaced.')
 	}
 	make_private_folder(os.dir(to_full))!
 	$if windows {
@@ -765,21 +863,25 @@ pub fn move_app_file(root FileRoot, from_rel string, to_rel string) ! {
 		if C.rename(&char(from_full.str), &char(to_full.str)) != 0 {
 			err := posix_errno()
 			if err == C.EXDEV {
-				copy_tree_private(from_full, to_full)!
-				remove_tree_no_links(from_full)!
+				data := read_plain_file_bytes(from_full, max_app_file_bytes, false)!
+				write_private_file(to_full, data)!
+				os.rm(from_full) or {
+					os.rm(to_full) or {}
+					return err
+				}
 			} else {
-				return error(posix_err_msg('Failed to move path', err))
+				return error(posix_err_msg('Failed to move file', err))
 			}
 		}
 	}
 }
 
-pub fn list_app_files(root FileRoot, folder string) ![]AppFileEntry {
+pub fn list_app_files(root FileRoot, folder string, folders bool) ![]AppFileEntry {
 	base := root_dir(root)!
 	mut target := base
 	if folder.len > 0 {
 		parts := split_relative_path(folder)!
-		if root != .resource && has_link_below(base, parts)! {
+		if is_program_owned(root, parts) && has_link_below(base, parts)! {
 			return error('Symlinks are not allowed.')
 		}
 		for p in parts {
@@ -796,23 +898,35 @@ pub fn list_app_files(root FileRoot, folder string) ![]AppFileEntry {
 	items := os.ls(target)!
 	mut out := []AppFileEntry{}
 	for name in items {
+		if !is_app_file_segment(name) {
+			continue
+		}
 		full := os.join_path(target, name)
 		st := if root == .resource {
 			posix_stat(full) or { continue }
 		} else {
 			posix_lstat(full) or { continue }
 		}
-		if !st.exists || st.is_lnk || !st.is_reg {
+		if !st.exists || st.is_lnk {
+			continue
+		}
+		is_wanted := if folders { st.is_dir } else { st.is_reg }
+		if !is_wanted {
 			continue
 		}
 		out << AppFileEntry{
 			name:       name
 			updated_at: st.mtime * 1000
-			size:       st.size
+			size:       if folders { u64(0) } else { st.size }
 		}
 	}
 	out.sort(a.name < b.name)
 	return out
+}
+
+struct WalkFolder {
+	dir    string
+	prefix string
 }
 
 pub fn list_file_tree(root FileRoot, relative string, max_entries int) !FileTree {
@@ -820,14 +934,14 @@ pub fn list_file_tree(root FileRoot, relative string, max_entries int) !FileTree
 	mut target := base
 	if relative.len > 0 {
 		parts := split_relative_path(relative)!
-		if root != .resource && has_link_below(base, parts)! {
+		if is_program_owned(root, parts) && has_link_below(base, parts)! {
 			return error('Symlinks are not allowed.')
 		}
 		for p in parts {
 			target = os.join_path(target, p)
 		}
 	}
-	st := if root == .resource { posix_stat(target)! } else { posix_lstat(target)! }
+	st := posix_lstat(target)!
 	if !st.exists {
 		return FileTree{
 			kind:       'missing'
@@ -837,8 +951,14 @@ pub fn list_file_tree(root FileRoot, relative string, max_entries int) !FileTree
 			more:       false
 		}
 	}
-	if st.is_lnk && root != .resource {
-		return error('Symlinks are not allowed.')
+	if st.is_lnk {
+		return FileTree{
+			kind:       'other'
+			size:       0
+			updated_at: st.mtime * 1000
+			entries:    []TreeEntry{}
+			more:       false
+		}
 	}
 	if st.is_reg {
 		return FileTree{
@@ -852,84 +972,184 @@ pub fn list_file_tree(root FileRoot, relative string, max_entries int) !FileTree
 	if !st.is_dir {
 		return FileTree{
 			kind:       'other'
-			size:       st.size
+			size:       0
 			updated_at: st.mtime * 1000
 			entries:    []TreeEntry{}
 			more:       false
 		}
 	}
-	limit := if max_entries <= 0 { default_tree_max_entries } else { max_entries }
-	mut items := os.ls(target)!
-	items.sort()
+
+	limit := if max_entries < 0 { 0 } else { max_entries }
 	mut entries := []TreeEntry{}
-	mut more := false
-	for item in items {
-		if entries.len >= limit {
-			more = true
-			break
-		}
-		full := os.join_path(target, item)
-		cst := if root == .resource {
-			posix_stat(full) or { continue }
-		} else {
-			posix_lstat(full) or { continue }
-		}
-		if !cst.exists || (cst.is_lnk && root != .resource) {
+	mut stack := [WalkFolder{
+		dir:    target
+		prefix: ''
+	}]
+	for stack.len > 0 {
+		cur := stack.pop()
+		mut items := os.ls(cur.dir) or {
+			if cur.prefix.len == 0 {
+				return err
+			}
 			continue
 		}
-		kind := if cst.is_reg {
-			'file'
-		} else if cst.is_dir {
-			'folder'
-		} else {
-			'other'
-		}
-		entries << TreeEntry{
-			name:       item
-			kind:       kind
-			size:       cst.size
-			updated_at: cst.mtime * 1000
+		items.sort()
+		for item in items {
+			full := os.join_path(cur.dir, item)
+			cst := posix_lstat(full) or { continue }
+			if !cst.exists {
+				continue
+			}
+			if entries.len >= limit {
+				return FileTree{
+					kind:       'folder'
+					size:       0
+					updated_at: st.mtime * 1000
+					entries:    entries
+					more:       true
+				}
+			}
+			rel_path := '${cur.prefix}${item}'
+			kind := if cst.is_lnk {
+				'other'
+			} else if cst.is_reg {
+				'file'
+			} else if cst.is_dir {
+				'folder'
+			} else {
+				'other'
+			}
+			if kind == 'folder' {
+				stack << WalkFolder{
+					dir:    full
+					prefix: '${rel_path}/'
+				}
+			}
+			entries << TreeEntry{
+				path:       rel_path
+				kind:       kind
+				size:       if kind == 'file' { cst.size } else { u64(0) }
+				updated_at: cst.mtime * 1000
+			}
 		}
 	}
 	return FileTree{
 		kind:       'folder'
-		size:       st.size
+		size:       0
 		updated_at: st.mtime * 1000
 		entries:    entries
-		more:       more
+		more:       false
 	}
+}
+
+fn write_exported_user_file(dest_path string, data []u8) ! {
+	parent := os.dir(dest_path)
+	if !os.is_dir(parent) {
+		os.mkdir_all(parent)!
+	}
+	$if windows {
+		part := '${dest_path}${next_temp_suffix()}.part'
+		os.write_file_array(part, data) or {
+			os.rm(part) or {}
+			return err
+		}
+		os.mv(part, dest_path) or {
+			os.rm(part) or {}
+			return err
+		}
+	} $else {
+		part := '${dest_path}${next_temp_suffix()}.part'
+		flags := C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW
+		fd := C.open(&char(part.str), flags, 0o666)
+		if fd < 0 {
+			return error(posix_err_msg('Failed to create export file', posix_errno()))
+		}
+		mut ok := true
+		mut err_msg := ''
+		mut written := 0
+		for written < data.len {
+			ptr := unsafe { &u8(data.data) + written }
+			n := C.write(fd, voidptr(ptr), uint(data.len - written))
+			if n < 0 {
+				e := posix_errno()
+				if e == C.EINTR {
+					continue
+				}
+				ok = false
+				err_msg = posix_err_msg('Failed to write export file', e)
+				break
+			}
+			written += int(n)
+		}
+		if ok && C.fsync(fd) != 0 {
+			ok = false
+			err_msg = posix_err_msg('Failed to flush export file', posix_errno())
+		}
+		C.close(fd)
+		if !ok {
+			C.unlink(&char(part.str))
+			return error(err_msg)
+		}
+		if C.rename(&char(part.str), &char(dest_path.str)) != 0 {
+			e := posix_errno()
+			C.unlink(&char(part.str))
+			return error(posix_err_msg('Failed to finalize export file', e))
+		}
+	}
+}
+
+pub fn export_file(source string, dest_path string) ! {
+	if source.len == 0 || !os.is_abs_path(source) || source.contains('\0') {
+		return error('Export source must be an absolute path.')
+	}
+	for seg in source.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return error('Export source must not contain `..`.')
+		}
+	}
+	if dest_path.len == 0 || !os.is_abs_path(dest_path) || dest_path.contains('\0') {
+		return error('Export destination must be an absolute path.')
+	}
+	roots := dez_link_roots()
+	if through_link_roots(roots, source)! {
+		return error('The file to export goes through a link in a folder that programs own.')
+	}
+	below_root := path_is_below_link_roots(roots, source)
+	data := read_plain_file_bytes(source, max_app_file_bytes, !below_root)!
+	write_exported_user_file(dest_path, data)!
 }
 
 pub fn export_app_file(root FileRoot, relative string, dest_path string) ! {
-	if !os.is_abs_path(dest_path) {
-		return error('Export destination must be an absolute path.')
-	}
-	$if !windows {
-		st := posix_lstat(dest_path)!
-		if st.exists && st.is_lnk {
-			return error('Cannot export to a symlink target.')
-		}
-	}
-	data := load_app_file_bytes_checked(root, relative, max_app_file_bytes)!
-	write_private_file(dest_path, data)!
+	_, _, full := resolve_checked_path(root, relative)!
+	export_file(full, dest_path)!
 }
 
-pub fn get_app_dir() !string {
-	dir := app_data_dir()!
-	make_private_folder(dir)!
+pub fn get_app_dir(root FileRoot) !string {
+	dir := root_dir(root)!
+	if root != .resource {
+		make_private_folder(dir)!
+	}
 	return dir
 }
 
 pub fn temp_folders() ![]string {
-	mut dirs := []string{}
-	sys_tmp := os.temp_dir()
-	if sys_tmp.len > 0 {
-		dirs << sys_tmp
+	mut candidates := [os.temp_dir(), '/tmp', '/var/tmp']
+	$if linux {
+		xdg_rt := os.getenv('XDG_RUNTIME_DIR')
+		if xdg_rt.len > 0 {
+			candidates << xdg_rt
+		}
+	} $else $if macos {
+		candidates << '/private/var/folders'
 	}
-	if cache := cache_dir() {
-		work := os.join_path(cache, 'work')
-		if work !in dirs {
-			dirs << work
+	mut dirs := []string{}
+	for cand in candidates {
+		if cand.len == 0 || !os.is_dir(cand) {
+			continue
+		}
+		canon := os.real_path(cand)
+		if canon.len > 0 && os.is_dir(canon) && canon !in dirs {
+			dirs << canon
 		}
 	}
 	return dirs

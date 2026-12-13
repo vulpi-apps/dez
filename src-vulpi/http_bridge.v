@@ -50,7 +50,7 @@ pub:
 	status      u16
 	status_text string
 	headers     [][]string
-	body        string
+	body        []u8
 }
 
 pub fn (r HttpBridgeResponse) to_json() string {
@@ -60,20 +60,22 @@ pub fn (r HttpBridgeResponse) to_json() string {
 			hparts << '[${json_quote(kv[0])},${json_quote(kv[1])}]'
 		}
 	}
-	return '{"status":${r.status},"statusText":${json_quote(r.status_text)},"headers":[${hparts.join(',')}],"body":${json_quote(r.body)}}'
+	return '{"status":${r.status},"statusText":${json_quote(r.status_text)},"headers":[${hparts.join(',')}],"body":${encode_json_bytes(r.body)}}'
 }
 
 pub struct HttpDownloadInput {
 pub:
-	url       string
-	method    string = 'GET'
-	headers   map[string]string
-	body      ?string
-	root      ?string
-	path      ?string
-	save      bool = true
-	timeout   ?u64
-	max_bytes ?u64
+	request_id    string
+	url           string
+	method        string = 'GET'
+	headers       map[string]string
+	body          ?string
+	root          ?string
+	path          ?string
+	save          bool = true
+	timeout       ?u64
+	max_bytes     ?u64
+	content_types []string
 }
 
 pub struct HttpDownloadResult {
@@ -82,7 +84,7 @@ pub:
 	status_text string
 	headers     [][]string
 	saved       bool
-	body        ?string
+	body        []u8
 }
 
 pub fn (r HttpDownloadResult) to_json() string {
@@ -92,8 +94,15 @@ pub fn (r HttpDownloadResult) to_json() string {
 			hparts << '[${json_quote(kv[0])},${json_quote(kv[1])}]'
 		}
 	}
-	body_json := if b := r.body { json_quote(b) } else { 'null' }
-	return '{"status":${r.status},"statusText":${json_quote(r.status_text)},"headers":[${hparts.join(',')}],"saved":${r.saved},"body":${body_json}}'
+	return '{"status":${r.status},"statusText":${json_quote(r.status_text)},"headers":[${hparts.join(',')}],"saved":${r.saved},"body":${encode_json_bytes(r.body)}}'
+}
+
+fn encode_json_bytes(data []u8) string {
+	mut parts := []string{cap: data.len}
+	for b in data {
+		parts << b.str()
+	}
+	return '[${parts.join(',')}]'
 }
 
 pub fn validate_external_url(raw string) !urllib.URL {
@@ -209,20 +218,38 @@ pub fn http_request(input HttpRequestInput) !HttpBridgeResponse {
 		status:      u16(resp.status_code)
 		status_text: resp.status_msg
 		headers:     response_headers_pairs(resp.header)
-		body:        resp.body
+		body:        resp.body.bytes()
 	}
 }
 
 // --- Download with DownloadRule ---
 
+pub fn download_rule_accepts(status int, headers [][]string, content_types []string) bool {
+	if status < 200 || status >= 300 {
+		return false
+	}
+	if content_types.len == 0 {
+		return true
+	}
+	ct := (find_header_value(headers, 'content-type') or { '' }).to_lower()
+	for prefix in content_types {
+		if ct.starts_with(prefix.to_lower()) {
+			return true
+		}
+	}
+	return false
+}
+
 struct DownloadContext {
 mut:
-	limit      u64
-	total_read u64
-	save_to    string
-	mem_buf    []u8
-	fd         int = -1
-	failed     string
+	limit        u64
+	total_read   u64
+	save_to      string
+	mem_buf      []u8
+	preview_buf  []u8
+	fd           int = -1
+	failed       string
+	cancel_state &ActiveStream = unsafe { nil }
 }
 
 pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
@@ -237,10 +264,33 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		limit = http_max_unsaved_download_bytes
 	}
 
+	mut cancel_handle := &ActiveStream{}
+	if input.request_id.len > 0 {
+		mut reg := unsafe { g_http_streams }
+		reg.mu.@lock()
+		if input.request_id in reg.streams {
+			mut old_mut := reg.streams[input.request_id] or { unsafe { nil } }
+			if old_mut != unsafe { nil } {
+				old_mut.cancel()
+			}
+		}
+		reg.streams[input.request_id] = cancel_handle
+		reg.mu.unlock()
+	}
+	defer {
+		if input.request_id.len > 0 {
+			mut reg := unsafe { g_http_streams }
+			reg.mu.@lock()
+			reg.streams.delete(input.request_id)
+			reg.mu.unlock()
+		}
+	}
+
 	mut target_path := ''
 	mut tmp_path := ''
 	mut ctx := &DownloadContext{
-		limit: limit
+		limit:        limit
+		cancel_state: cancel_handle
 	}
 	if input.save {
 		root_str := input.root or { return error('Download root is required when save is true.') }
@@ -249,10 +299,7 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		if root == .resource {
 			return error('Cannot save downloads to resource root.')
 		}
-		_, parts, full := resolve_checked_path(root, rel)!
-		if root == .app && (!is_program_owned(root, parts) || parts.len < 2) {
-			return error('Cannot save downloads outside program-owned folders.')
-		}
+		_, _, full := resolve_checked_path(root, rel)!
 		target_path = full
 		parent := os.dir(target_path)
 		make_private_folder(parent)!
@@ -285,15 +332,31 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		write_timeout:      dur
 		stop_copying_limit: 0
 		user_ptr:           voidptr(ctx)
-		on_progress_body:   fn (request &http.Request, chunk []u8, _ u64, _ u64, _ int) ! {
+		on_progress_body:   fn (request &http.Request, chunk []u8, _ u64, _ u64, status_code int) ! {
 			mut c := unsafe { &DownloadContext(request.user_ptr) }
-			if c.total_read + u64(chunk.len) > c.limit {
-				c.failed = 'Download exceeds maximum allowed size (${c.limit} bytes).'
+			if c.cancel_state != unsafe { nil } && c.cancel_state.is_cancelled() {
+				c.failed = 'Download cancelled.'
 				return error(c.failed)
+			}
+			if c.preview_buf.len < int(http_max_unsaved_download_bytes) {
+				rem := int(http_max_unsaved_download_bytes) - c.preview_buf.len
+				take := if chunk.len < rem { chunk.len } else { rem }
+				if take > 0 {
+					c.preview_buf << chunk[..take]
+				}
+			}
+			if status_code >= 200 && status_code < 300 {
+				if c.total_read + u64(chunk.len) > c.limit {
+					c.failed = 'Download exceeds maximum allowed size (${c.limit} bytes).'
+					return error(c.failed)
+				}
 			}
 			c.total_read += u64(chunk.len)
 			if c.save_to.len == 0 {
 				c.mem_buf << chunk
+				return
+			}
+			if status_code < 200 || status_code >= 300 {
 				return
 			}
 			$if !windows {
@@ -330,51 +393,60 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		return error(format_http_error('Download failed', input.url, err))
 	}
 
-	if input.save {
-		if resp.status_code < 200 || resp.status_code >= 300 {
-			if ctx.fd >= 0 {
-				$if !windows {
-					C.close(ctx.fd)
-					C.unlink(&char(tmp_path.str))
-				}
-			}
-			return error('Download failed with HTTP ${resp.status_code}.')
+	hdr_pairs := response_headers_pairs(resp.header)
+
+	if !input.save {
+		return HttpDownloadResult{
+			status:      u16(resp.status_code)
+			status_text: resp.status_msg
+			headers:     hdr_pairs
+			saved:       false
+			body:        ctx.mem_buf
 		}
-		$if !windows {
-			mut finalize_err := ''
-			if C.fchmod(ctx.fd, u32(0o600)) != 0 {
-				finalize_err = posix_err_msg('Failed to set download permissions', posix_errno())
-			} else if C.fsync(ctx.fd) != 0 {
-				finalize_err = posix_err_msg('Failed to flush download', posix_errno())
-			}
-			C.close(ctx.fd)
-			if finalize_err.len > 0 {
+	}
+
+	if !download_rule_accepts(resp.status_code, hdr_pairs, input.content_types) {
+		if ctx.fd >= 0 {
+			$if !windows {
+				C.close(ctx.fd)
 				C.unlink(&char(tmp_path.str))
-				return error(finalize_err)
 			}
-			if C.rename(&char(tmp_path.str), &char(target_path.str)) != 0 {
-				err := posix_errno()
-				C.unlink(&char(tmp_path.str))
-				return error(posix_err_msg('Failed to save download', err))
-			}
-		} $else {
-			write_private_file(target_path, ctx.mem_buf)!
 		}
 		return HttpDownloadResult{
 			status:      u16(resp.status_code)
 			status_text: resp.status_msg
-			headers:     response_headers_pairs(resp.header)
-			saved:       true
-			body:        none
+			headers:     hdr_pairs
+			saved:       false
+			body:        ctx.preview_buf
 		}
 	}
 
+	$if !windows {
+		mut finalize_err := ''
+		if C.fchmod(ctx.fd, u32(0o600)) != 0 {
+			finalize_err = posix_err_msg('Failed to set download permissions', posix_errno())
+		} else if C.fsync(ctx.fd) != 0 {
+			finalize_err = posix_err_msg('Failed to flush download', posix_errno())
+		}
+		C.close(ctx.fd)
+		if finalize_err.len > 0 {
+			C.unlink(&char(tmp_path.str))
+			return error(finalize_err)
+		}
+		if C.rename(&char(tmp_path.str), &char(target_path.str)) != 0 {
+			err := posix_errno()
+			C.unlink(&char(tmp_path.str))
+			return error(posix_err_msg('Failed to save download', err))
+		}
+	} $else {
+		write_private_file(target_path, ctx.mem_buf)!
+	}
 	return HttpDownloadResult{
 		status:      u16(resp.status_code)
 		status_text: resp.status_msg
-		headers:     response_headers_pairs(resp.header)
-		saved:       false
-		body:        ctx.mem_buf.bytestr()
+		headers:     hdr_pairs
+		saved:       true
+		body:        []u8{}
 	}
 }
 

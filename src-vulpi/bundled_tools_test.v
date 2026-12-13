@@ -76,7 +76,7 @@ fn test_program_rules_and_confinement_policy() {
 	prep := prepare_tool_run(ToolRun{
 		run_id:              'run-deno-1'
 		program:             'dez-deno'
-		args:                ['main.ts', '--flag']
+		args:                ['main.ts']
 		built_in_app:        'dez-cuts'
 		conversation_folder: 'conv_abc'
 		timeout_ms:          5000
@@ -90,9 +90,30 @@ fn test_program_rules_and_confinement_policy() {
 	assert prep.policy.strict_seccomp
 	assert prep.policy.isolate_process_group
 	assert !prep.policy.allow_network
-	assert prep.policy.owned_write_paths == [prep.work_dir]
+	assert prep.policy.owned_write_paths == [prep.work_dir,
+		os.join_path(app_data_dir()!, 'work', 'conv_abc')]
 	assert prep.policy.append_create_paths.len == 1
-	assert prep.policy.append_create_paths[0].ends_with('assets')
+	assert prep.policy.append_create_paths[0] == os.join_path(app_data_dir()!, 'work', 'conv_abc')
+
+	// Staged { name, source } input supports external user symlinks, rejects link_roots symlinks
+	$if !windows {
+		ext_real := os.join_path(tmp, 'ext_real.txt')
+		ext_link := os.join_path(tmp, 'ext_link.txt')
+		os.write_file(ext_real, 'staged-from-link')!
+		os.symlink(ext_real, ext_link)!
+		prep_in := prepare_tool_run(ToolRun{
+			run_id:  'run-ff-in'
+			program: 'dez-ffmpeg'
+			args:    ['-version']
+			inputs:  [ToolInputSpec{
+				name:   'sub/in.txt'
+				source: ext_link
+			}]
+		}, false)!
+		assert os.read_file(os.join_path(prep_in.work_dir, 'sub', 'in.txt'))! == 'staged-from-link'
+		assert prep_in.policy.append_create_paths.len == 1
+		assert prep_in.policy.append_create_paths[0] == os.join_path(app_data_dir()!, 'assets')
+	}
 }
 
 @[heap]

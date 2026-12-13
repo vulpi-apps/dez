@@ -47,7 +47,7 @@ fn test_http_request_and_max_bytes() {
 		method: 'GET'
 	})!
 	assert resp.status == 200
-	assert resp.body == 'hello'
+	assert resp.body.bytestr() == 'hello'
 
 	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n' +
 		'x'.repeat(100))
@@ -127,17 +127,48 @@ fn test_download_app_file_rules() {
 	}) or { capped = true }
 	assert capped
 
-	// Saved download writes atomically under apps/
-	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsaveddata')
+	// Saved download writes atomically under apps/ when contentTypes matches
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsaveddata')
 	res := download_app_file(HttpDownloadInput{
-		url:  url
-		root: 'app'
-		path: 'apps/dlapp/data.txt'
-		save: true
+		request_id:    'dl-1'
+		url:           url
+		root:          'app'
+		path:          'apps/dlapp/data.txt'
+		save:          true
+		content_types: ['video/']
 	})!
 	assert res.saved
-	assert res.body == none
+	assert res.body.len == 0
 	assert load_app_file_text(.app, 'apps/dlapp/data.txt')! == 'saveddata'
+
+	// 200 OK with unmatched contentTypes returns saved=false and body without saving file
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{"status":"pending"}')
+	unmatched := download_app_file(HttpDownloadInput{
+		request_id:    'dl-2'
+		url:           url
+		root:          'app'
+		path:          'apps/dlapp/should_not_exist.mp4'
+		save:          true
+		content_types: ['video/']
+	})!
+	assert !unmatched.saved
+	assert unmatched.status == 200
+	assert unmatched.body.bytestr() == '{"status":"pending"}'
+	assert load_app_file_text(.app, 'apps/dlapp/should_not_exist.mp4')! == ''
+
+	// Non-2xx returns saved=false and body without saving file
+	spawn serve_http_once(mut listener, 'HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{"error":"expired"}')
+	gone := download_app_file(HttpDownloadInput{
+		request_id: 'dl-3'
+		url:        url
+		root:       'app'
+		path:       'apps/dlapp/gone.mp4'
+		save:       true
+	})!
+	assert !gone.saved
+	assert gone.status == 410
+	assert gone.body.bytestr() == '{"error":"expired"}'
+	assert load_app_file_text(.app, 'apps/dlapp/gone.mp4')! == ''
 
 	// Saving to resource root is rejected
 	mut res_fail := false

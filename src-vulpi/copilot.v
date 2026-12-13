@@ -186,7 +186,17 @@ pub fn copilot_poll_device_flow(device_code string) !CopilotPollResult {
 	return copilot_poll_device_flow_with_url(github_access_token_url, device_code)
 }
 
-pub fn get_copilot_chat_token_with_url(endpoint string) !string {
+pub struct CopilotChatToken {
+pub:
+	token      string
+	expires_at u64
+}
+
+pub fn (t CopilotChatToken) to_json() string {
+	return '{"token":${json_quote(t.token)},"expires_at":${t.expires_at}}'
+}
+
+pub fn get_copilot_chat_token_with_url(endpoint string) !CopilotChatToken {
 	keys := load_keys()!
 	entry := keys['copilot'] or { return error('Copilot is not authenticated.') }
 	if entry.github_token.len == 0 {
@@ -195,7 +205,10 @@ pub fn get_copilot_chat_token_with_url(endpoint string) !string {
 	now := now_unix_secs()
 	if entry.copilot_token.len > 0
 		&& now + copilot_expiry_leeway_secs < entry.copilot_token_expires_at {
-		return entry.copilot_token
+		return CopilotChatToken{
+			token:      entry.copilot_token
+			expires_at: entry.copilot_token_expires_at
+		}
 	}
 	used_github_token := entry.github_token
 	mut req := http.Request{
@@ -230,9 +243,12 @@ pub fn get_copilot_chat_token_with_url(endpoint string) !string {
 		cur['copilot'] = updated
 		return true
 	})!
-	return new_token
+	return CopilotChatToken{
+		token:      new_token
+		expires_at: expires_at
+	}
 }
 
-pub fn get_copilot_chat_token() !string {
+pub fn get_copilot_chat_token() !CopilotChatToken {
 	return get_copilot_chat_token_with_url(copilot_token_url)
 }

@@ -218,6 +218,15 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	b.register_command('get_provider_secret', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
 		pid := get_req_str(m, 'providerId', 'provider_id')!
+		if pid == 'copilot' {
+			keys := load_keys()!
+			entry := keys['copilot'] or { return 'null' }
+			if entry.github_token.len == 0 {
+				return 'null'
+			}
+			tok := get_copilot_chat_token()!
+			return json_quote(tok.token)
+		}
 		s := get_provider_secret(pid)!
 		if s.len > 0 {
 			return json_quote(s)
@@ -259,17 +268,31 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 
 	b.register_command('get_copilot_chat_token', fn (_msg ipc.Message) !string {
 		tok := get_copilot_chat_token()!
-		return json_quote(tok)
+		return tok.to_json()
 	})
 
 	// --- HTTP Bridge (4 commands) ---
 	b.register_command('http_request', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
+		mut body_opt := ?string(none)
+		if body_node := m['body'] {
+			match body_node {
+				json2.Null {}
+				map[string]json2.Any {
+					if b64 := body_node['base64'] {
+						body_opt = base64.decode(b64.str()).bytestr()
+					}
+				}
+				else {
+					body_opt = body_node.str()
+				}
+			}
+		}
 		inp := HttpRequestInput{
 			url:       get_req_str(m, 'url')!
 			method:    get_str_opt(m, 'method') or { 'GET' }
 			headers:   get_str_map(m, 'headers')
-			body:      get_str_opt(m, 'body')
+			body:      body_opt
 			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
 			max_bytes: get_u64_opt(m, 'maxBytes', 'max_bytes')
 		}
@@ -300,22 +323,24 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 
 	b.register_command('cancel_http_stream', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		sid := get_req_str(m, 'streamId', 'stream_id')!
+		sid := get_req_str(m, 'streamId', 'stream_id', 'requestId', 'request_id')!
 		return '${cancel_http_stream(sid)}'
 	})
 
 	b.register_command('download_app_file', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
 		inp := HttpDownloadInput{
-			url:       get_req_str(m, 'url')!
-			method:    get_str_opt(m, 'method') or { 'GET' }
-			headers:   get_str_map(m, 'headers')
-			body:      get_str_opt(m, 'body')
-			root:      get_str_opt(m, 'root')
-			path:      get_str_opt(m, 'path')
-			save:      get_bool_opt(m, true, 'save')
-			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
-			max_bytes: get_u64_opt(m, 'maxBytes', 'max_bytes')
+			request_id:    get_str_opt(m, 'requestId', 'request_id') or { '' }
+			url:           get_req_str(m, 'url')!
+			method:        get_str_opt(m, 'method') or { 'GET' }
+			headers:       get_str_map(m, 'headers')
+			body:          get_str_opt(m, 'body')
+			root:          get_str_opt(m, 'root')
+			path:          get_str_opt(m, 'path')
+			save:          get_bool_opt(m, true, 'save')
+			timeout:       get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
+			max_bytes:     get_u64_opt(m, 'maxBytes', 'max_bytes')
+			content_types: get_str_list(m, 'contentTypes')
 		}
 		res := download_app_file(inp)!
 		return res.to_json()
@@ -376,7 +401,11 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 
 	b.register_command('load_app_file', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		root := parse_file_root(get_req_str(m, 'root')!)!
+		root := if r := get_str_opt(m, 'root') {
+			parse_file_root(r)!
+		} else {
+			FileRoot.app
+		}
 		path := get_req_str(m, 'path')!
 		txt := load_app_file_text(root, path)!
 		return json_quote(txt)
@@ -404,7 +433,8 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		m := decode_json_map(msg.payload)!
 		root := parse_file_root(get_req_str(m, 'root')!)!
 		path := get_req_str(m, 'path')!
-		delete_app_file(root, path)!
+		folder := get_bool_opt(m, false, 'folder')
+		delete_app_file(root, path, folder)!
 		return 'null'
 	})
 
@@ -418,18 +448,20 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 
 	b.register_command('move_app_file', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		root := parse_file_root(get_req_str(m, 'root')!)!
-		from_path := get_req_str(m, 'from', 'fromPath', 'from_path')!
-		to_path := get_req_str(m, 'to', 'toPath', 'to_path')!
-		move_app_file(root, from_path, to_path)!
+		from_root := parse_file_root(get_req_str(m, 'fromRoot', 'from_root', 'root')!)!
+		to_root := parse_file_root(get_req_str(m, 'toRoot', 'to_root', 'root')!)!
+		from_path := get_req_str(m, 'fromPath', 'from_path', 'from')!
+		to_path := get_req_str(m, 'toPath', 'to_path', 'to')!
+		move_app_file(from_root, from_path, to_root, to_path)!
 		return 'null'
 	})
 
 	b.register_command('list_app_files', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
 		root := parse_file_root(get_req_str(m, 'root')!)!
-		folder := get_str_opt(m, 'folder', 'path') or { '' }
-		items := list_app_files(root, folder)!
+		folder := get_str_opt(m, 'path', 'folder') or { '' }
+		folders := get_bool_opt(m, false, 'folders')
+		items := list_app_files(root, folder, folders)!
 		mut parts := []string{cap: items.len}
 		for item in items {
 			parts << item.to_json()
@@ -450,16 +482,20 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		return tree.to_json()
 	})
 
-	b.register_command('get_app_dir', fn (_msg ipc.Message) !string {
-		dir := get_app_dir()!
+	b.register_command('get_app_dir', fn (msg ipc.Message) !string {
+		m := decode_json_map(msg.payload)!
+		root := if r := get_str_opt(m, 'root') {
+			parse_file_root(r)!
+		} else {
+			FileRoot.app
+		}
+		dir := get_app_dir(root)!
 		return json_quote(dir)
 	})
 
 	b.register_command('export_file', fn [mut bp] (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		root := parse_file_root(get_req_str(m, 'root')!)!
-		path := get_req_str(m, 'path')!
-		dest := get_req_str(m, 'destPath', 'dest_path', 'destination')!
+		dest := get_req_str(m, 'target', 'destPath', 'dest_path', 'destination')!
 		mut grants := bp.grants()
 		_ = grants.grant(capabilities.GrantRequest{
 			path:       dest
@@ -467,7 +503,13 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			persistent: false
 			webview_id: 'main'
 		}) or { capabilities.DynamicGrant{} }
-		export_app_file(root, path, dest)!
+		if src := get_str_opt(m, 'source') {
+			export_file(src, dest)!
+		} else {
+			root := parse_file_root(get_req_str(m, 'root')!)!
+			path := get_req_str(m, 'path')!
+			export_app_file(root, path, dest)!
+		}
 		return 'null'
 	})
 
@@ -498,7 +540,11 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('gdk_backend', fn [mut bp] (_msg ipc.Message) !string {
-		return json_quote(bp.gdk_backend(0))
+		gb := bp.gdk_backend(0)
+		if gb.len == 0 {
+			return 'null'
+		}
+		return json_quote(gb)
 	})
 
 	b.register_command('open_devtools', fn [mut bp] (_msg ipc.Message) !string {
@@ -518,7 +564,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('user_idle_ms', fn (_msg ipc.Message) !string {
-		ms := dez_user_idle_ms()!
+		ms := dez_user_idle_ms() or { return 'null' }
 		return '${ms}'
 	})
 
@@ -530,20 +576,22 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			for item in inps_node.as_array() {
 				im := item.as_map()
 				inputs << ToolInputSpec{
-					root: get_req_str(im, 'root')!
-					path: get_req_str(im, 'path')!
-					name: get_req_str(im, 'name')!
+					name:   get_req_str(im, 'name')!
+					source: get_str_opt(im, 'source') or { '' }
+					root:   get_str_opt(im, 'root') or { '' }
+					path:   get_str_opt(im, 'path') or { '' }
 				}
 			}
 		}
 		run := ToolRun{
 			run_id:              get_req_str(m, 'runId', 'run_id')!
-			program:             get_req_str(m, 'program')!
+			program:             get_req_str(m, 'tool', 'program')!
 			args:                get_str_list(m, 'args')
+			stdin:               get_bool_opt(m, false, 'stdin')
 			app_folder:          get_str_opt(m, 'appFolder', 'app_folder')
 			built_in_app:        get_str_opt(m, 'builtInApp', 'built_in_app')
 			conversation_folder: get_str_opt(m, 'conversationFolder', 'conversation_folder')
-			work_folder:         get_str_opt(m, 'workFolder', 'work_folder')
+			work_folder:         get_str_opt(m, 'folder', 'workFolder', 'work_folder')
 			inputs:              inputs
 			stdin_text:          get_str_opt(m, 'stdinText', 'stdin_text')
 			timeout_ms:          get_u64_opt(m, 'timeoutMs', 'timeout_ms')
