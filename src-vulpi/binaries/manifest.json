@@ -1,0 +1,85 @@
+{
+  "ffmpegVersion": "n9.0.2",
+  "releaseTag": "n9.0.2-6",
+  "source": "https://github.com/taoeffect/dez-ffmpeg/releases/tag/n9.0.2-6",
+  "files": {
+    "dez-ffmpeg-aarch64-unknown-linux-gnu": {
+      "asset": "ffmpeg-linux-arm64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffmpeg-linux-arm64",
+      "size": 39080304,
+      "sha256": "584cab7416fe017cc61a786340caa74907ac9ae3ec419bb23a2f1578b9b624b5"
+    },
+    "dez-ffprobe-aarch64-unknown-linux-gnu": {
+      "asset": "ffprobe-linux-arm64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffprobe-linux-arm64",
+      "size": 38883664,
+      "sha256": "7fef5229a119b6554c625f86b95ebd05f28910379ee4bca968844f8ff1f50ee1"
+    },
+    "dez-ffmpeg-x86_64-unknown-linux-gnu": {
+      "asset": "ffmpeg-linux-x64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffmpeg-linux-x64",
+      "size": 51139576,
+      "sha256": "9b6bbbcda5e68a4af080c73b17b48128acdb6a20d213b8b56bbae13cace6e071"
+    },
+    "dez-ffprobe-x86_64-unknown-linux-gnu": {
+      "asset": "ffprobe-linux-x64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffprobe-linux-x64",
+      "size": 50934712,
+      "sha256": "09887e0640ea9e7295ca0c39d4aa7700d4b4c59952ca7f9e0bebadb7b9c2a048"
+    },
+    "dez-ffmpeg-aarch64-apple-darwin": {
+      "asset": "ffmpeg-macos-arm64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffmpeg-macos-arm64",
+      "size": 36588840,
+      "sha256": "44d418c7179b06022bf89bfa0ddc83e26914f9e266a132ca8704aa77166ec3cc"
+    },
+    "dez-ffprobe-aarch64-apple-darwin": {
+      "asset": "ffprobe-macos-arm64",
+      "url": "https://github.com/taoeffect/dez-ffmpeg/releases/download/n9.0.2-6/ffprobe-macos-arm64",
+      "size": 36413800,
+      "sha256": "0dbe097dd0bec61ef88adf0aaf4341318f274bb8c2ac2f27f2593ca47ef76cc9"
+    },
+    "dez-deno-aarch64-unknown-linux-gnu": {
+      "asset": "deno-aarch64-unknown-linux-gnu.zip",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip",
+      "zip": {
+        "member": "deno",
+        "size": 40120596,
+        "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905"
+      },
+      "size": 85561832,
+      "sha256": "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8"
+    },
+    "dez-deno-x86_64-unknown-linux-gnu": {
+      "asset": "deno-x86_64-unknown-linux-gnu.zip",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+      "zip": {
+        "member": "deno",
+        "size": 41963064,
+        "sha256": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609"
+      },
+      "size": 96055992,
+      "sha256": "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7"
+    },
+    "dez-deno-aarch64-apple-darwin": {
+      "asset": "deno-aarch64-apple-darwin.zip",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+      "zip": {
+        "member": "deno",
+        "size": 38770795,
+        "sha256": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e"
+      },
+      "size": 81512928,
+      "sha256": "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba"
+    }
+  },
+  "licenseTexts": {
+    "asset": "LICENSES.txt",
+    "size": 196337,
+    "sha256": "2834fcde419ce79f307d7f13cd3eb2682d89acd40295268d4ab5ed49a5c7964f"
+  },
+  "deno": {
+    "version": "2.9.8",
+    "source": "https://github.com/denoland/deno/releases/tag/v2.9.8"
+  }
+}

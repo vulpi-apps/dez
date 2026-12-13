@@ -1,0 +1,112 @@
+{
+  "$schema": "https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json",
+  "app_id": "com.dez.app",
+  "name": "Dez",
+  "version": "0.61.0",
+  "entry": "src-vulpi/main.v",
+  "capabilities": {
+    "allow": [
+      {
+        "window": "main",
+        "commands": [
+          "window.maximize",
+          "window.unmaximize",
+          "window.is_maximized",
+          "window.minimize",
+          "window.show",
+          "window.hide",
+          "window.set_title",
+          "window.set_fullscreen",
+          "window.is_fullscreen",
+          "window.close",
+          "menu.popup",
+          "menu.set_app_menu",
+          "dialog.open",
+          "dialog.save",
+          "fs.read",
+          "fs.write",
+          "fs.stat",
+          "fs.exists",
+          "fs.readdir",
+          "opener.open_url",
+          "opener.open_path",
+          "opener.reveal_item",
+          "idle.user_idle_ms",
+          "notification.show",
+          "file_drop.paths",
+          "paths.app_data",
+          "paths.cache",
+          "paths.resource",
+          "get_provider_secret",
+          "get_copilot_chat_token",
+          "save_provider_secret",
+          "delete_provider_secret",
+          "get_configured_provider_ids",
+          "copilot_start_device_flow",
+          "copilot_poll_device_flow",
+          "http_request",
+          "stream_http",
+          "cancel_http_stream",
+          "download_app_file",
+          "get_latest_release",
+          "save_conversation_file",
+          "load_conversation_file",
+          "list_conversation_files",
+          "delete_conversation_file",
+          "save_app_file",
+          "load_app_file",
+          "load_app_file_bytes",
+          "delete_app_file",
+          "create_folder",
+          "move_app_file",
+          "list_app_files",
+          "list_file_tree",
+          "get_app_dir",
+          "export_file",
+          "temp_folders",
+          "canonical_path",
+          "dragged_file_paths",
+          "is_window_fullscreen",
+          "is_window_visible",
+          "gdk_backend",
+          "open_devtools",
+          "show_notification",
+          "user_idle_ms",
+          "run_bundled_tool",
+          "cancel_bundled_tool",
+          "write_bundled_tool_input"
+        ],
+        "origins": [
+          "vulpi://app",
+          "http://localhost:1420"
+        ]
+      }
+    ],
+    "deny": [],
+    "fs": {
+      "scopes": [
+        "$HOME/.config/dez",
+        "$CACHE/dez",
+        "$RESOURCE",
+        "$TEMP"
+      ]
+    },
+    "http": {
+      "allowed_hosts": [
+        "api.github.com",
+        "github.com",
+        "api.openai.com",
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "openrouter.ai",
+        "localhost",
+        "127.0.0.1"
+      ]
+    },
+    "remote": {
+      "allow_remote": false,
+      "allow_insecure_http": false,
+      "navigation_allowlist": []
+    }
+  }
+}

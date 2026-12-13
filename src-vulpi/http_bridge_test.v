@@ -1,0 +1,151 @@
+module main
+
+import net
+import os
+import sync
+
+fn setup_test_http_env(tag string) string {
+	tmp := os.join_path(os.temp_dir(), 'dez_http_test_${tag}_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	home := os.join_path(tmp, 'home')
+	os.mkdir_all(home) or {}
+	os.setenv('HOME', home, true)
+	return tmp
+}
+
+fn test_url_validation_and_redaction() {
+	assert validate_external_url('https://api.openai.com/v1/chat')!.scheme == 'https'
+	assert validate_external_url('http://127.0.0.1:11434/api/tags')!.scheme == 'http'
+	for bad in ['', 'file:///etc/passwd', 'dezapp://localhost/app/index.html', 'asset://localhost/a',
+		'ftp://example.com/a'] {
+		mut failed := false
+		validate_external_url(bad) or { failed = true }
+		assert failed, 'expected URL rejection for "${bad}"'
+	}
+	redacted := redact_url_for_error('https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSecret123')
+	assert !redacted.contains('AIzaSecret123')
+	assert redacted == 'https://generativelanguage.googleapis.com/v1beta/models'
+}
+
+fn serve_http_once(mut listener net.TcpListener, resp_raw string) {
+	mut conn := listener.accept() or { return }
+	defer { conn.close() or {} }
+	mut buf := []u8{len: 4096}
+	_ = conn.read(mut buf) or { 0 }
+	conn.write_string(resp_raw) or {}
+}
+
+fn test_http_request_and_max_bytes() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/hello'
+
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello')
+	resp := http_request(HttpRequestInput{
+		url:    url
+		method: 'GET'
+	})!
+	assert resp.status == 200
+	assert resp.body == 'hello'
+
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n' +
+		'x'.repeat(100))
+	mut too_big := false
+	http_request(HttpRequestInput{
+		url:       url
+		max_bytes: 10
+	}) or { too_big = true }
+	assert too_big
+}
+
+@[heap]
+struct StreamCapture {
+mut:
+	mu     &sync.Mutex = sync.new_mutex()
+	events []string
+}
+
+const g_test_stream_cap = &StreamCapture{}
+
+fn capture_stream_ev(ev string) {
+	mut cap := unsafe { g_test_stream_cap }
+	cap.mu.@lock()
+	cap.events << ev
+	cap.mu.unlock()
+}
+
+fn test_http_stream_chunked_and_cancel() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/stream'
+
+	mut cap := unsafe { g_test_stream_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	chunked_resp := 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n'
+	spawn serve_http_once(mut listener, chunked_resp)
+
+	run_http_stream(HttpStreamInput{
+		stream_id: 's1'
+		url:       url
+		method:    'POST'
+		body:      '{"ping":1}'
+	}, capture_stream_ev)
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	assert evs.len >= 4
+	assert evs[0].contains('"kind":"Headers"')
+	assert evs[1].contains('"kind":"Chunk"')
+	assert evs[evs.len - 1] == '{"kind":"Done"}'
+
+	assert !cancel_http_stream('missing-stream')
+}
+
+fn test_download_app_file_rules() {
+	tmp := setup_test_http_env('dl')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/file.bin'
+
+	// Unsaved download enforces 64 KiB cap even if max_bytes requested larger
+	big_payload := 'A'.repeat(int(http_max_unsaved_download_bytes) + 128)
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Length: ${big_payload.len}\r\nConnection: close\r\n\r\n${big_payload}')
+	mut capped := false
+	download_app_file(HttpDownloadInput{
+		url:       url
+		save:      false
+		max_bytes: 1024 * 1024
+	}) or { capped = true }
+	assert capped
+
+	// Saved download writes atomically under apps/
+	spawn serve_http_once(mut listener, 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsaveddata')
+	res := download_app_file(HttpDownloadInput{
+		url:  url
+		root: 'app'
+		path: 'apps/dlapp/data.txt'
+		save: true
+	})!
+	assert res.saved
+	assert res.body == none
+	assert load_app_file_text(.app, 'apps/dlapp/data.txt')! == 'saveddata'
+
+	// Saving to resource root is rejected
+	mut res_fail := false
+	download_app_file(HttpDownloadInput{
+		url:  url
+		root: 'resource'
+		path: 'libs/x.js'
+		save: true
+	}) or { res_fail = true }
+	assert res_fail
+}

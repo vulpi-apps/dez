@@ -1,0 +1,879 @@
+module main
+
+import os
+import sync
+import time
+import vulpi.plugins.confinement
+
+pub const bundled_tools_list = ['dez-ffmpeg', 'dez-ffprobe', 'dez-deno']
+pub const kept_cancels = 16
+pub const input_queue_limit = 16
+pub const output_piece_bytes = 16 * 1024
+pub const default_tool_timeout_ms = u64(120_000)
+pub const max_tool_timeout_ms = u64(3_600_000)
+pub const default_tool_max_output_bytes = u64(16) * 1024 * 1024
+pub const max_tool_output_bytes_limit = u64(256) * 1024 * 1024
+pub const default_deno_memory_mb = 512
+
+pub struct ToolInputSpec {
+pub:
+	root string
+	path string
+	name string
+}
+
+pub struct ToolRun {
+pub:
+	run_id              string
+	program             string
+	args                []string
+	app_folder          ?string
+	built_in_app        ?string
+	conversation_folder ?string
+	work_folder         ?string
+	inputs              []ToolInputSpec
+	stdin_text          ?string
+	timeout_ms          ?u64
+	max_output_bytes    ?u64
+	native_canvas       bool
+	time_zone           ?string
+}
+
+pub fn tool_event_output(stream string, text string) string {
+	return '{"kind":"output","data":{"stream":${json_quote(stream)},"text":${json_quote(text)}}}'
+}
+
+pub fn tool_event_end(kind string, code ?int) string {
+	if c := code {
+		return '{"kind":"end","data":{"kind":${json_quote(kind)},"code":${c}}}'
+	}
+	return '{"kind":"end","data":{"kind":${json_quote(kind)},"code":null}}'
+}
+
+pub type ToolEmitFn = fn (event_json string)
+
+// --- TextDecoder (incremental UTF-8 safe across chunk boundaries) ---
+
+pub struct TextDecoder {
+mut:
+	pending []u8
+}
+
+fn utf8_seq_len(b u8) int {
+	if b < 0x80 {
+		return 1
+	} else if b >= 0xC2 && b <= 0xDF {
+		return 2
+	} else if b >= 0xE0 && b <= 0xEF {
+		return 3
+	} else if b >= 0xF0 && b <= 0xF4 {
+		return 4
+	}
+	return 0
+}
+
+fn is_valid_utf8_seq(seq []u8) bool {
+	if seq.len == 0 {
+		return false
+	}
+	b0 := seq[0]
+	if seq.len == 1 {
+		return b0 < 0x80
+	}
+	if seq.len == 2 {
+		return b0 >= 0xC2 && b0 <= 0xDF && (seq[1] & 0xC0) == 0x80
+	}
+	if seq.len == 3 {
+		if (seq[1] & 0xC0) != 0x80 || (seq[2] & 0xC0) != 0x80 {
+			return false
+		}
+		if b0 == 0xE0 && seq[1] < 0xA0 {
+			return false
+		}
+		if b0 == 0xED && seq[1] >= 0xA0 {
+			return false
+		}
+		return b0 >= 0xE0 && b0 <= 0xEF
+	}
+	if seq.len == 4 {
+		if (seq[1] & 0xC0) != 0x80 || (seq[2] & 0xC0) != 0x80 || (seq[3] & 0xC0) != 0x80 {
+			return false
+		}
+		if b0 == 0xF0 && seq[1] < 0x90 {
+			return false
+		}
+		if b0 == 0xF4 && seq[1] > 0x8F {
+			return false
+		}
+		return b0 >= 0xF0 && b0 <= 0xF4
+	}
+	return false
+}
+
+pub fn (mut d TextDecoder) push(chunk []u8) string {
+	if chunk.len == 0 && d.pending.len == 0 {
+		return ''
+	}
+	mut data := []u8{cap: d.pending.len + chunk.len}
+	data << d.pending
+	data << chunk
+	d.pending.clear()
+
+	mut out := []u8{cap: data.len}
+	mut i := 0
+	for i < data.len {
+		b := data[i]
+		if b < 0x80 {
+			out << b
+			i++
+			continue
+		}
+		need := utf8_seq_len(b)
+		if need == 0 {
+			out << [u8(0xEF), 0xBF, 0xBD] // U+FFFD
+			i++
+			continue
+		}
+		if i + need > data.len {
+			// Check if prefix bytes so far are valid continuation bytes; if invalid, flush U+FFFD now.
+			mut valid_prefix := true
+			for k := i + 1; k < data.len; k++ {
+				if (data[k] & 0xC0) != 0x80 {
+					valid_prefix = false
+					break
+				}
+			}
+			if valid_prefix {
+				d.pending << data[i..]
+				break
+			}
+			out << [u8(0xEF), 0xBF, 0xBD]
+			i++
+			continue
+		}
+		seq := data[i..i + need].clone()
+		if is_valid_utf8_seq(seq) {
+			out << seq
+			i += need
+		} else {
+			out << [u8(0xEF), 0xBF, 0xBD]
+			i++
+		}
+	}
+	return out.bytestr()
+}
+
+pub fn (mut d TextDecoder) finish() string {
+	if d.pending.len == 0 {
+		return ''
+	}
+	d.pending.clear()
+	return '\uFFFD'
+}
+
+// --- OutputBudget ---
+
+pub struct OutputBudget {
+pub:
+	limit u64
+pub mut:
+	used     u64
+	exceeded bool
+}
+
+pub fn new_output_budget(limit u64) OutputBudget {
+	eff := if limit == 0 {
+		default_tool_max_output_bytes
+	} else if limit > max_tool_output_bytes_limit {
+		max_tool_output_bytes_limit
+	} else {
+		limit
+	}
+	return OutputBudget{
+		limit: eff
+	}
+}
+
+pub fn (mut b OutputBudget) consume(bytes_len int) bool {
+	if b.exceeded {
+		return false
+	}
+	if b.used + u64(bytes_len) > b.limit {
+		b.exceeded = true
+		return false
+	}
+	b.used += u64(bytes_len)
+	return true
+}
+
+// --- Tool Path Resolution ---
+
+fn system_tool_name(bundled_name string) string {
+	return match bundled_name {
+		'dez-ffmpeg' { 'ffmpeg' }
+		'dez-ffprobe' { 'ffprobe' }
+		'dez-deno' { 'deno' }
+		else { bundled_name }
+	}
+}
+
+fn target_triple_suffix() string {
+	$if linux {
+		$if amd64 {
+			return 'x86_64-unknown-linux-gnu'
+		} $else $if arm64 {
+			return 'aarch64-unknown-linux-gnu'
+		}
+	} $else $if macos {
+		$if arm64 {
+			return 'aarch64-apple-darwin'
+		} $else $if amd64 {
+			return 'x86_64-apple-darwin'
+		}
+	} $else $if windows {
+		return 'x86_64-pc-windows-msvc'
+	}
+	return ''
+}
+
+pub fn resolve_tool_path(tool string) !string {
+	allow_sys := os.getenv('VULPI_ALLOW_SYSTEM_TOOLS') == '1'
+	return resolve_tool_path_with_system_fallback(tool, allow_sys)
+}
+
+pub fn resolve_tool_path_with_system_fallback(tool string, allow_system bool) !string {
+	if tool !in bundled_tools_list {
+		return error('Unsupported bundled tool: ${tool}')
+	}
+	ext := $if windows { '.exe' } $else { '' }
+	triple := target_triple_suffix()
+	short := system_tool_name(tool)
+
+	mut candidates := []string{}
+	exe_dir := os.dir(os.executable())
+	candidates << os.join_path(exe_dir, '${tool}${ext}')
+	if triple.len > 0 {
+		candidates << os.join_path(exe_dir, '${tool}-${triple}${ext}')
+	}
+	candidates << os.join_path(exe_dir, 'binaries', '${tool}${ext}')
+	candidates << os.join_path(exe_dir, 'binaries', short, '${short}${ext}')
+
+	if res_dir := resource_dir() {
+		candidates << os.join_path(res_dir, 'binaries', '${tool}${ext}')
+		if triple.len > 0 {
+			candidates << os.join_path(res_dir, 'binaries', '${tool}-${triple}${ext}')
+		}
+		candidates << os.join_path(res_dir, 'binaries', short, '${short}${ext}')
+		candidates << os.join_path(res_dir, 'binaries', short, '${tool}${ext}')
+	}
+
+	for cand in candidates {
+		if os.is_file(cand) && os.is_executable(cand) {
+			return cand
+		}
+	}
+
+	if allow_system {
+		if found := os.find_abs_path_of_executable('${short}${ext}') {
+			return found
+		}
+	}
+	return error('Bundled tool binary not found: ${tool}')
+}
+
+// --- Work Folder & Input Staging ---
+
+pub fn prepare_work_folder(run_id string, folder ?string) !string {
+	clean_id := sanitize_id(run_id)!
+	cache_base := cache_dir()!
+	rel_folder := if f := folder {
+		parts := split_relative_path(f)!
+		if has_link_below(cache_base, parts)! {
+			return error('Symlinks are not allowed in work folder.')
+		}
+		os.join_path(cache_base, ...parts)
+	} else {
+		work_rel := ['work', clean_id]
+		if has_link_below(cache_base, work_rel)! {
+			return error('Symlinks are not allowed in work folder.')
+		}
+		os.join_path(cache_base, 'work', clean_id)
+	}
+	make_private_folder(rel_folder)!
+	return rel_folder
+}
+
+pub fn copy_input(spec ToolInputSpec, work_dir string) !string {
+	root := parse_file_root(spec.root)!
+	if spec.name.len == 0 || !is_app_file_segment(spec.name) {
+		return error('Invalid staged input filename.')
+	}
+	data := load_app_file_bytes_checked(root, spec.path, max_app_file_bytes)!
+	dst := os.join_path(work_dir, spec.name)
+	if has_link_below_path(work_dir, dst)! {
+		return error('Symlinks are not allowed in staged inputs.')
+	}
+	write_private_file(dst, data)!
+	return dst
+}
+
+// --- ProgramRules & Confinement ---
+
+pub struct PreparedToolRun {
+pub:
+	executable string
+	args       []string
+	work_dir   string
+	env        map[string]string
+	policy     confinement.ConfinementPolicy
+	timeout_ms u64
+	max_output u64
+}
+
+pub fn check_ffmpeg_args(args []string) ! {
+	for arg in args {
+		if arg.contains('\0') {
+			return error('NUL byte is not allowed in tool arguments.')
+		}
+		lower := arg.to_lower()
+		for blocked in ['http://', 'https://', 'ftp://', 'tcp://', 'udp://', 'rtmp://', 'rtsp://',
+			'tls://', 'crypto:', 'concatf:', 'async:', 'pipe:'] {
+			if lower.starts_with(blocked) || lower.contains('://') && blocked.ends_with('://')
+				&& lower.contains(blocked) {
+				return error('Network and external protocols are disabled in ${blocked}.')
+			}
+		}
+		if lower == '-filter_complex_script' || lower == '-filter_script'
+			|| lower == '-passlogfile' {
+			return error('External script/log flags are not permitted.')
+		}
+	}
+}
+
+pub fn check_deno_user_args(args []string) ! {
+	for arg in args {
+		if arg.contains('\0') {
+			return error('NUL byte is not allowed in tool arguments.')
+		}
+		if arg.starts_with('--allow-') || arg.starts_with('--no-lock') || arg == '-A'
+			|| arg == '--allow-all' || arg.starts_with('--v8-flags') || arg.starts_with('--import-map')
+			|| arg.starts_with('--env') {
+			return error('Permission and runtime override flags are not permitted for dez-deno.')
+		}
+	}
+}
+
+fn resolve_deno_script_and_dirs(run ToolRun) !(string, []string, []string, []string) {
+	mut read_dirs := []string{}
+	mut write_dirs := []string{}
+	mut append_dirs := []string{}
+
+	res_dir := resource_dir() or { '' }
+	if res_dir.len > 0 {
+		libs_dir := os.join_path(res_dir, 'libs')
+		if os.is_dir(libs_dir) {
+			read_dirs << libs_dir
+		}
+		fonts_dir := os.join_path(res_dir, 'fonts')
+		if os.is_dir(fonts_dir) {
+			read_dirs << fonts_dir
+		}
+	}
+
+	mut app_dir_path := ''
+	if b_app := run.built_in_app {
+		if !is_app_file_segment(b_app) {
+			return error('Invalid builtInApp name.')
+		}
+		if res_dir.len == 0 {
+			return error('Resource folder is unavailable.')
+		}
+		app_dir_path = os.join_path(res_dir, 'builtin-apps', b_app)
+		if !os.is_dir(app_dir_path) {
+			return error('Built-in app folder not found.')
+		}
+		read_dirs << app_dir_path
+	} else if u_app := run.app_folder {
+		if !is_app_file_segment(u_app) {
+			return error('Invalid appFolder name.')
+		}
+		base := app_data_dir()!
+		if has_link_below(base, ['apps', u_app])! {
+			return error('Symlinks are not allowed in app folder.')
+		}
+		app_dir_path = os.join_path(base, 'apps', u_app)
+		if !os.is_dir(app_dir_path) {
+			return error('App folder not found.')
+		}
+		read_dirs << app_dir_path
+	} else {
+		return error('dez-deno requires appFolder or builtInApp.')
+	}
+
+	if conv := run.conversation_folder {
+		parts := split_relative_path(conv)!
+		cache_base := cache_dir()!
+		if has_link_below(cache_base, parts)! {
+			return error('Symlinks are not allowed in conversation folder.')
+		}
+		mut conv_path := cache_base
+		for p in parts {
+			conv_path = os.join_path(conv_path, p)
+		}
+		make_private_folder(conv_path)!
+		read_dirs << conv_path
+		assets_dir := os.join_path(conv_path, 'assets')
+		make_private_folder(assets_dir)!
+		write_dirs << assets_dir
+		append_dirs << assets_dir
+	}
+
+	return app_dir_path, read_dirs, write_dirs, append_dirs
+}
+
+pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
+	if run.run_id.len == 0 {
+		return error('runId is required.')
+	}
+	_ := sanitize_id(run.run_id)!
+	if run.program !in bundled_tools_list {
+		return error('Unsupported bundled tool: ${run.program}')
+	}
+	exe := resolve_tool_path_with_system_fallback(run.program, allow_system)!
+	work_dir := prepare_work_folder(run.run_id, run.work_folder)!
+
+	for inp in run.inputs {
+		_ := copy_input(inp, work_dir)!
+	}
+
+	timeout_ms := if t := run.timeout_ms {
+		if t == 0 {
+			default_tool_timeout_ms
+		} else if t > max_tool_timeout_ms {
+			max_tool_timeout_ms
+		} else {
+			t
+		}
+	} else {
+		default_tool_timeout_ms
+	}
+	max_out := if m := run.max_output_bytes {
+		if m == 0 {
+			default_tool_max_output_bytes
+		} else if m > max_tool_output_bytes_limit {
+			max_tool_output_bytes_limit
+		} else {
+			m
+		}
+	} else {
+		default_tool_max_output_bytes
+	}
+
+	mut final_args := []string{}
+	mut read_paths := []string{}
+	mut write_paths := [work_dir]
+	mut owned_write_paths := [work_dir]
+	mut append_create_paths := []string{}
+
+	if run.program == 'dez-ffmpeg' || run.program == 'dez-ffprobe' {
+		check_ffmpeg_args(run.args)!
+		final_args = run.args.clone()
+		if res_dir := resource_dir() {
+			fonts_dir := os.join_path(res_dir, 'fonts')
+			if os.is_dir(fonts_dir) {
+				read_paths << fonts_dir
+			}
+		}
+	} else if run.program == 'dez-deno' {
+		check_deno_user_args(run.args)!
+		if run.args.len == 0 {
+			return error('dez-deno requires a script path argument.')
+		}
+		script_rel := run.args[0]
+		_ := split_relative_path(script_rel)!
+		app_dir_path, extra_reads, extra_writes, extra_appends := resolve_deno_script_and_dirs(run)!
+		for r in extra_reads {
+			read_paths << r
+		}
+		for w in extra_writes {
+			write_paths << w
+		}
+		for a in extra_appends {
+			append_create_paths << a
+		}
+
+		script_abs := os.join_path(app_dir_path, ...script_rel.split('/'))
+		if !os.is_file(script_abs) {
+			return error('Deno entry script not found.')
+		}
+
+		mut deno_reads := [work_dir]
+		for r in read_paths {
+			if r !in deno_reads {
+				deno_reads << r
+			}
+		}
+		mut deno_writes := [work_dir]
+		for w in write_paths {
+			if w !in deno_writes {
+				deno_writes << w
+			}
+		}
+
+		final_args << 'run'
+		final_args << '--no-prompt'
+		final_args << '--v8-flags=--max-old-space-size=${default_deno_memory_mb}'
+		final_args << '--allow-read=${deno_reads.join(',')}'
+		final_args << '--allow-write=${deno_writes.join(',')}'
+		if res_dir := resource_dir() {
+			imap := os.join_path(res_dir, 'libs', 'import_map.json')
+			if os.is_file(imap) {
+				final_args << '--import-map=${imap}'
+			}
+		}
+		final_args << script_abs
+		if run.args.len > 1 {
+			final_args << run.args[1..]
+		}
+	}
+
+	mut env := map[string]string{}
+	if tz := run.time_zone {
+		if tz.len > 0 && !tz.contains('\0') {
+			env['TZ'] = tz
+		}
+	}
+	env['DEZ_WORK_DIR'] = work_dir
+	if run.native_canvas {
+		env['DEZ_NATIVE_CANVAS'] = '1'
+	}
+
+	policy := build_confinement_policy(ToolConfinementConfig{
+		program:             run.program
+		executable_path:     exe
+		work_dir:            work_dir
+		read_paths:          read_paths
+		write_paths:         write_paths
+		owned_write_paths:   owned_write_paths
+		append_create_paths: append_create_paths
+		allow_network:       false
+		timeout_ms:          timeout_ms
+		mandatory:           true
+	})
+	confinement.validate_policy(policy)!
+
+	return PreparedToolRun{
+		executable: exe
+		args:       final_args
+		work_dir:   work_dir
+		env:        env
+		policy:     policy
+		timeout_ms: timeout_ms
+		max_output: max_out
+	}
+}
+
+// --- Active Runs, Cancellation, Stdin Queue & Shutdown ---
+
+@[heap]
+struct ToolRunHandle {
+mut:
+	mu          sync.Mutex
+	run_id      string
+	cancelled   bool
+	finished    bool
+	stdin_queue []string
+	proc        &os.Process = unsafe { nil }
+}
+
+fn (mut h ToolRunHandle) is_cancelled() bool {
+	h.mu.@lock()
+	c := h.cancelled
+	h.mu.unlock()
+	return c
+}
+
+fn (mut h ToolRunHandle) cancel() {
+	h.mu.@lock()
+	h.cancelled = true
+	mut p := h.proc
+	h.mu.unlock()
+	if p != unsafe { nil } {
+		p.signal_pgkill()
+	}
+}
+
+fn (mut h ToolRunHandle) enqueue_input(data string) ! {
+	h.mu.@lock()
+	defer {
+		h.mu.unlock()
+	}
+	if h.finished || h.cancelled {
+		return error('Tool run has already ended.')
+	}
+	if h.stdin_queue.len >= input_queue_limit {
+		return error('Tool input queue is full.')
+	}
+	h.stdin_queue << data
+}
+
+fn (mut h ToolRunHandle) drain_input() []string {
+	h.mu.@lock()
+	defer {
+		h.mu.unlock()
+	}
+	if h.stdin_queue.len == 0 {
+		return []string{}
+	}
+	out := h.stdin_queue.clone()
+	h.stdin_queue.clear()
+	return out
+}
+
+@[heap]
+struct ToolRunRegistry {
+mut:
+	mu           &sync.Mutex = sync.new_mutex()
+	active       map[string]&ToolRunHandle
+	kept_cancels []string
+}
+
+const g_tool_runs = &ToolRunRegistry{}
+
+fn record_kept_cancel_unlocked(mut reg ToolRunRegistry, run_id string) {
+	if run_id in reg.kept_cancels {
+		return
+	}
+	reg.kept_cancels << run_id
+	if reg.kept_cancels.len > kept_cancels {
+		reg.kept_cancels.delete(0)
+	}
+}
+
+pub fn was_recently_cancelled(run_id string) bool {
+	mut reg := unsafe { g_tool_runs }
+	reg.mu.@lock()
+	defer {
+		reg.mu.unlock()
+	}
+	return run_id in reg.kept_cancels
+}
+
+pub fn cancel_bundled_tool(run_id string) bool {
+	mut reg := unsafe { g_tool_runs }
+	reg.mu.@lock()
+	record_kept_cancel_unlocked(mut reg, run_id)
+	mut handle := reg.active[run_id] or {
+		reg.mu.unlock()
+		return false
+	}
+	reg.mu.unlock()
+	handle.cancel()
+	return true
+}
+
+pub fn write_bundled_tool_input(run_id string, data string) ! {
+	mut reg := unsafe { g_tool_runs }
+	reg.mu.@lock()
+	mut handle := reg.active[run_id] or {
+		reg.mu.unlock()
+		return error('Tool run is not active.')
+	}
+	reg.mu.unlock()
+	handle.enqueue_input(data)!
+}
+
+pub fn stop_all_runs() {
+	mut reg := unsafe { g_tool_runs }
+	reg.mu.@lock()
+	mut handles := []&ToolRunHandle{}
+	for _, h in reg.active {
+		handles << h
+	}
+	reg.mu.unlock()
+	for mut h in handles {
+		h.cancel()
+	}
+}
+
+fn emit_chunked_text(stream string, text string, emit ToolEmitFn) {
+	if text.len == 0 {
+		return
+	}
+	mut offset := 0
+	for offset < text.len {
+		mut end := offset + output_piece_bytes
+		if end >= text.len {
+			end = text.len
+		} else {
+			// Back up to UTF-8 codepoint boundary so emitted piece is valid UTF-8.
+			for end > offset && (text[end] & 0xC0) == 0x80 {
+				end--
+			}
+			if end == offset {
+				end = offset + output_piece_bytes
+			}
+		}
+		emit(tool_event_output(stream, text[offset..end]))
+		offset = end
+	}
+}
+
+pub fn run_bundled_tool(run ToolRun, emit ToolEmitFn) {
+	run_bundled_tool_with_opts(run, os.getenv('VULPI_ALLOW_SYSTEM_TOOLS') == '1', emit)
+}
+
+pub fn run_bundled_tool_with_opts(run ToolRun, allow_system bool, emit ToolEmitFn) {
+	if was_recently_cancelled(run.run_id) {
+		emit(tool_event_end('cancelled', none))
+		return
+	}
+	prep := prepare_tool_run(run, allow_system) or {
+		emit(tool_event_output('stderr', err.msg()))
+		emit(tool_event_end('exited', 1))
+		return
+	}
+
+	mut reg := unsafe { g_tool_runs }
+	mut handle := &ToolRunHandle{
+		run_id: run.run_id
+	}
+	reg.mu.@lock()
+	if run.run_id in reg.active {
+		reg.mu.unlock()
+		emit(tool_event_output('stderr', 'Tool run ID already active.'))
+		emit(tool_event_end('exited', 1))
+		return
+	}
+	if run.run_id in reg.kept_cancels {
+		reg.mu.unlock()
+		emit(tool_event_end('cancelled', none))
+		return
+	}
+	reg.active[run.run_id] = handle
+	reg.mu.unlock()
+
+	defer {
+		handle.mu.@lock()
+		handle.finished = true
+		handle.mu.unlock()
+		reg.mu.@lock()
+		reg.active.delete(run.run_id)
+		reg.mu.unlock()
+	}
+
+	if init_stdin := run.stdin_text {
+		if init_stdin.len > 0 {
+			handle.enqueue_input(init_stdin) or {}
+		}
+	}
+
+	mut proc := os.new_process(prep.executable)
+	proc.set_args(prep.args)
+	proc.set_work_folder(prep.work_dir)
+	if prep.env.len > 0 {
+		proc.set_environment(prep.env)
+	}
+	proc.use_pgroup = true
+	proc.set_redirect_stdio()
+	proc.run()
+
+	handle.mu.@lock()
+	handle.proc = proc
+	cancelled_early := handle.cancelled
+	handle.mu.unlock()
+	if cancelled_early {
+		proc.signal_pgkill()
+	}
+
+	mut out_dec := TextDecoder{}
+	mut err_dec := TextDecoder{}
+	mut budget := new_output_budget(prep.max_output)
+	deadline := time.now().add(time.Duration(prep.timeout_ms) * time.millisecond)
+	mut end_kind := 'exited'
+
+	for {
+		// Flush queued stdin writes
+		queued := handle.drain_input()
+		for chunk in queued {
+			proc.stdin_write(chunk)
+		}
+
+		mut made_progress := false
+		if proc.is_pending(.stdout) {
+			chunk := proc.stdout_read()
+			if chunk.len > 0 {
+				made_progress = true
+				if !budget.consume(chunk.len) {
+					end_kind = 'outputTooLarge'
+					proc.signal_pgkill()
+					break
+				}
+				decoded := out_dec.push(chunk.bytes())
+				emit_chunked_text('stdout', decoded, emit)
+			}
+		}
+		if proc.is_pending(.stderr) {
+			chunk := proc.stderr_read()
+			if chunk.len > 0 {
+				made_progress = true
+				if !budget.consume(chunk.len) {
+					end_kind = 'outputTooLarge'
+					proc.signal_pgkill()
+					break
+				}
+				decoded := err_dec.push(chunk.bytes())
+				emit_chunked_text('stderr', decoded, emit)
+			}
+		}
+
+		if handle.is_cancelled() {
+			end_kind = 'cancelled'
+			proc.signal_pgkill()
+			break
+		}
+
+		if time.now() > deadline {
+			end_kind = 'timedOut'
+			proc.signal_pgkill()
+			break
+		}
+
+		if !proc.is_alive() {
+			// Drain any remaining buffered pipe output
+			rem_out := proc.stdout_slurp()
+			if rem_out.len > 0 {
+				if !budget.consume(rem_out.len) {
+					end_kind = 'outputTooLarge'
+				} else {
+					emit_chunked_text('stdout', out_dec.push(rem_out.bytes()), emit)
+				}
+			}
+			rem_err := proc.stderr_slurp()
+			if rem_err.len > 0 && end_kind == 'exited' {
+				if !budget.consume(rem_err.len) {
+					end_kind = 'outputTooLarge'
+				} else {
+					emit_chunked_text('stderr', err_dec.push(rem_err.bytes()), emit)
+				}
+			}
+			break
+		}
+
+		if !made_progress {
+			time.sleep(10 * time.millisecond)
+		}
+	}
+
+	proc.wait()
+	exit_code := proc.code
+	proc.close()
+
+	if end_kind == 'exited' {
+		emit_chunked_text('stdout', out_dec.finish(), emit)
+		emit_chunked_text('stderr', err_dec.finish(), emit)
+		emit(tool_event_end('exited', exit_code))
+	} else {
+		emit(tool_event_end(end_kind, none))
+	}
+}
