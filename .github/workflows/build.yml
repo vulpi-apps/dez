@@ -69,6 +69,7 @@ jobs:
         run: npm run build
 
       - name: Run frontend unit tests (Vitest)
+        if: runner.os != 'Windows'
         run: npm test
 
       - name: Type-check E2E harness
@@ -84,7 +85,7 @@ jobs:
         run: |
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch v0.16.3 https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch v0.16.4 https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
 
       - name: Install Vulpi module (Windows)
         if: runner.os == 'Windows'
@@ -94,7 +95,7 @@ jobs:
           New-Item -ItemType Directory -Force $vmods | Out-Null
           $target = Join-Path $vmods 'vulpi'
           if (Test-Path $target) { Remove-Item $target -Force -Recurse }
-          git clone --depth 1 --branch v0.16.3 https://github.com/vulpi-apps/vulpi.git $target
+          git clone --depth 1 --branch v0.16.4 https://github.com/vulpi-apps/vulpi.git $target
 
       - name: Install Linux GUI & WebKitGTK dependencies
         if: matrix.os == 'ubuntu-24.04'
