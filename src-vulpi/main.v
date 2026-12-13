@@ -56,9 +56,9 @@ fn load_capabilities_manifest_json() string {
 
 pub fn dez_window_drag_drop_enabled() bool {
 	$if linux {
-		return false
-	} $else {
 		return true
+	} $else {
+		return false
 	}
 }
 
@@ -134,7 +134,7 @@ pub fn dez_all_command_names() []string {
 }
 
 fn build_dez_backend() !&runtime.WebviewBackend {
-	app_dir := get_app_dir()!
+	app_dir := get_app_dir(.app)!
 	if res := resource_dir() {
 		set_resource_dir(res)
 	}

@@ -17,7 +17,7 @@
     "min_height": 400,
     "resizable": true,
     "visible": false,
-    "drag_drop_enabled": true
+    "drag_drop_enabled": false
   },
   "webview": {
     "disable_webrtc": true,

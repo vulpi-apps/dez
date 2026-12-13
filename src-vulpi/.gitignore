@@ -1,1 +1,9 @@
-target/
+/target/
+/icons/Assets.car
+/binaries/dez-*
+/binaries/.fetch-*/
+/binaries/.update-*/
+/.fonts-update-*/
+/libs/skia-canvas/lib/skia.node
+!/libs/*/dist/
+/.libs-update-*/

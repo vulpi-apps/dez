@@ -77,9 +77,11 @@ fn test_copilot_http_flows_and_token_cache() {
 	future_exp := now_unix_secs() + 3600
 	spawn serve_once_json(mut listener, '{"token":"cop_fresh_1","expires_at":${future_exp}}')
 	tok1 := get_copilot_chat_token_with_url('${base}/copilot')!
-	assert tok1 == 'cop_fresh_1'
+	assert tok1.token == 'cop_fresh_1'
+	assert tok1.expires_at == future_exp
+	assert tok1.to_json() == '{"token":"cop_fresh_1","expires_at":${future_exp}}'
 
 	// 4. Subsequent call returns cached token without hitting server
 	tok2 := get_copilot_chat_token_with_url('${base}/unreachable')!
-	assert tok2 == 'cop_fresh_1'
+	assert tok2.token == 'cop_fresh_1'
 }

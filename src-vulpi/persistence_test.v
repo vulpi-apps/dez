@@ -116,6 +116,7 @@ fn test_conversation_crud_and_null_content() {
 	defer { cleanup_test_persistence_env(tmp) }
 
 	save_conversation_file('chat-1', '{"title":"First"}')!
+	assert os.is_file(os.join_path(app_data_dir()!, 'conversations', 'chat-1.md'))
 	loaded := load_conversation_file('chat-1')!.value
 	assert loaded != none
 	if c := loaded {
@@ -141,28 +142,64 @@ fn test_move_list_tree_and_export() {
 	tmp := setup_test_persistence_env('tree')
 	defer { cleanup_test_persistence_env(tmp) }
 
+	// get_app_dir resolves app, cache, resource
+	assert get_app_dir(.app)! == app_data_dir()!
+	assert get_app_dir(.cache)! == cache_dir()!
+	assert get_app_dir(.resource)! == resource_dir()!
+
+	// save_app_file allows user-root paths (e.g. app_state.json, assets/images/pic.png)
+	save_app_file_text(.app, 'app_state.json', '{"ok":true}')!
+	assert load_app_file_text(.app, 'app_state.json')! == '{"ok":true}'
+	assert load_app_file_text(.app, 'missing_state.json')! == ''
+
 	save_app_file_text(.app, 'apps/a/one.txt', '1')!
 	save_app_file_text(.app, 'apps/a/two.txt', '22')!
 	create_folder(.app, 'apps/a/sub')!
+	save_app_file_text(.app, 'apps/a/sub/nested.txt', 'deep')!
 
-	entries := list_app_files(.app, 'apps/a')!
-	assert entries.len == 2
-	assert entries[0].name == 'one.txt'
-	assert entries[1].name == 'two.txt'
+	files := list_app_files(.app, 'apps/a', false)!
+	assert files.len == 2
+	assert files[0].name == 'one.txt'
+	assert files[1].name == 'two.txt'
 
-	// Tree truncation at max_entries = 2 (total 3 entries: one.txt, sub, two.txt)
+	folders := list_app_files(.app, 'apps/a', true)!
+	assert folders.len == 1
+	assert folders[0].name == 'sub'
+	assert folders[0].size == 0
+
+	// Tree walk includes subdirectories recursively and emits "path" in JSON
+	full_tree := list_file_tree(.app, 'apps/a', 100)!
+	assert full_tree.kind == 'folder'
+	assert !full_tree.more
+	tree_json := full_tree.to_json()
+	assert tree_json.contains('"path":"sub/nested.txt"')
+	assert !tree_json.contains('"name":')
+
+	// max_entries = 0 reports more = true for non-empty folder
+	zero_tree := list_file_tree(.app, 'apps/a', 0)!
+	assert zero_tree.entries.len == 0
+	assert zero_tree.more
+
+	// Tree truncation at max_entries = 2
 	tree := list_file_tree(.app, 'apps/a', 2)!
 	assert tree.kind == 'folder'
 	assert tree.entries.len == 2
 	assert tree.more
 
-	// Move file cleanly
-	move_app_file(.app, 'apps/a/one.txt', 'apps/a/sub/moved.txt')!
+	// Cross-root move (cache -> app) and replace existing file
+	save_app_file_text(.cache, 'work/temp_clip.txt', 'clip-v2')!
+	save_app_file_text(.app, 'assets/clip.txt', 'clip-v1')!
+	move_app_file(.cache, 'work/temp_clip.txt', .app, 'assets/clip.txt')!
+	assert load_app_file_text(.app, 'assets/clip.txt')! == 'clip-v2'
+	assert load_app_file_text(.cache, 'work/temp_clip.txt')! == ''
+
+	// Move file within app root
+	move_app_file(.app, 'apps/a/one.txt', .app, 'apps/a/sub/moved.txt')!
 	assert load_app_file_text(.app, 'apps/a/sub/moved.txt')! == '1'
 
-	// Moving into own descendant fails
+	// Moving folder into own descendant fails
 	mut self_move_err := false
-	move_app_file(.app, 'apps/a', 'apps/a/sub') or { self_move_err = true }
+	move_app_file(.app, 'apps/a', .app, 'apps/a/sub') or { self_move_err = true }
 	assert self_move_err
 
 	// Writing to resource fails
@@ -170,8 +207,30 @@ fn test_move_list_tree_and_export() {
 	save_app_file_text(.resource, 'builtin-apps/x/a.txt', 'nope') or { res_err = true }
 	assert res_err
 
-	// Export file
+	// Export file from app & external symlink source
 	dest := os.join_path(tmp, 'exported.txt')
 	export_app_file(.app, 'apps/a/two.txt', dest)!
 	assert os.read_file(dest)! == '22'
+
+	$if !windows {
+		real_ext := os.join_path(tmp, 'real_ext.txt')
+		link_ext := os.join_path(tmp, 'link_ext.txt')
+		os.write_file(real_ext, 'linked-ok')!
+		os.symlink(real_ext, link_ext)!
+		dest2 := os.join_path(tmp, 'exported_link.txt')
+		export_file(link_ext, dest2)!
+		assert os.read_file(dest2)! == 'linked-ok'
+
+		// Symlink inside program-owned link_roots is rejected by export_file
+		bad_link := os.join_path(cache_dir()!, 'work', 'bad_export_link.txt')
+		make_private_folder(os.dir(bad_link))!
+		os.symlink(real_ext, bad_link)!
+		mut exp_err := false
+		export_file(bad_link, os.join_path(tmp, 'blocked.txt')) or { exp_err = true }
+		assert exp_err
+	}
+
+	// delete_app_file with folder=true removes recursively
+	delete_app_file(.app, 'apps/a/sub', true)!
+	assert list_file_tree(.app, 'apps/a/sub', 10)!.kind == 'missing'
 }

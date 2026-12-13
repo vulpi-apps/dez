@@ -17,9 +17,10 @@ pub const default_deno_memory_mb = 512
 
 pub struct ToolInputSpec {
 pub:
-	root string
-	path string
-	name string
+	name   string
+	source string
+	root   string
+	path   string
 }
 
 pub struct ToolRun {
@@ -27,6 +28,7 @@ pub:
 	run_id              string
 	program             string
 	args                []string
+	stdin               bool
 	app_folder          ?string
 	built_in_app        ?string
 	conversation_folder ?string
@@ -304,14 +306,45 @@ pub fn prepare_work_folder(run_id string, folder ?string) !string {
 }
 
 pub fn copy_input(spec ToolInputSpec, work_dir string) !string {
-	root := parse_file_root(spec.root)!
-	if spec.name.len == 0 || !is_app_file_segment(spec.name) {
-		return error('Invalid staged input filename.')
+	parts := split_relative_path(spec.name)!
+	mut source_abs := spec.source
+	if source_abs.len == 0 {
+		if spec.root.len == 0 || spec.path.len == 0 {
+			return error('Input source path is required.')
+		}
+		root := parse_file_root(spec.root)!
+		_, _, resolved := resolve_checked_path(root, spec.path)!
+		source_abs = resolved
 	}
-	data := load_app_file_bytes_checked(root, spec.path, max_app_file_bytes)!
-	dst := os.join_path(work_dir, spec.name)
+	if !os.is_abs_path(source_abs) || source_abs.contains('\0') {
+		return error('The source of the input file ${spec.name} is not an absolute path.')
+	}
+	for seg in source_abs.replace('\\', '/').split('/') {
+		if seg == '..' {
+			return error('The source of the input file ${spec.name} contains `..`.')
+		}
+	}
+	link_roots := dez_link_roots()
+	if through_link_roots(link_roots, source_abs)! {
+		return error('The source of the input file ${spec.name} goes through a link in the folder of a program.')
+	}
+	below_root := path_is_below_link_roots(link_roots, source_abs)
+	data := read_plain_file_bytes(source_abs, max_app_file_bytes, !below_root)!
+
+	mut dst := work_dir
+	for i := 0; i < parts.len - 1; i++ {
+		dst = os.join_path(dst, parts[i])
+		if through_link_roots(link_roots, dst)! || has_link_below_path(work_dir, dst)! {
+			return error('The folder of the input file ${spec.name} goes through a link.')
+		}
+		make_private_folder(dst)!
+	}
+	dst = os.join_path(dst, parts[parts.len - 1])
 	if has_link_below_path(work_dir, dst)! {
 		return error('Symlinks are not allowed in staged inputs.')
+	}
+	if posix_lstat(dst)!.exists {
+		return error('The work folder already has a file named ${spec.name}.')
 	}
 	write_private_file(dst, data)!
 	return dst
@@ -363,7 +396,26 @@ pub fn check_deno_user_args(args []string) ! {
 	}
 }
 
-fn resolve_deno_script_and_dirs(run ToolRun) !(string, []string, []string, []string) {
+fn is_valid_time_zone(tz string) bool {
+	if tz.len == 0 || tz.len > 64 {
+		return false
+	}
+	first := tz[0]
+	if !((first >= `a` && first <= `z`) || (first >= `A` && first <= `Z`)
+		|| (first >= `0` && first <= `9`)) {
+		return false
+	}
+	for ch in tz {
+		ok := (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`)
+			|| ch == `_` || ch == `+` || ch == `-` || ch == `/`
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+fn resolve_deno_script_and_dirs(run ToolRun) !(string, []string, []string, []string, string) {
 	mut read_dirs := []string{}
 	mut write_dirs := []string{}
 	mut append_dirs := []string{}
@@ -381,7 +433,11 @@ fn resolve_deno_script_and_dirs(run ToolRun) !(string, []string, []string, []str
 	}
 
 	mut app_dir_path := ''
+	mut app_is_owned := false
 	if b_app := run.built_in_app {
+		if run.app_folder != none {
+			return error('A run cannot have both an app folder and a built-in app.')
+		}
 		if !is_app_file_segment(b_app) {
 			return error('Invalid builtInApp name.')
 		}
@@ -405,30 +461,36 @@ fn resolve_deno_script_and_dirs(run ToolRun) !(string, []string, []string, []str
 		if !os.is_dir(app_dir_path) {
 			return error('App folder not found.')
 		}
+		app_is_owned = true
 		read_dirs << app_dir_path
-	} else {
-		return error('dez-deno requires appFolder or builtInApp.')
+		write_dirs << app_dir_path
 	}
 
 	if conv := run.conversation_folder {
-		parts := split_relative_path(conv)!
-		cache_base := cache_dir()!
-		if has_link_below(cache_base, parts)! {
+		if !is_app_file_segment(conv) {
+			return error('Invalid conversation id.')
+		}
+		app_base := app_data_dir()!
+		if has_link_below(app_base, ['work', conv])! {
 			return error('Symlinks are not allowed in conversation folder.')
 		}
-		mut conv_path := cache_base
-		for p in parts {
-			conv_path = os.join_path(conv_path, p)
-		}
+		conv_path := os.join_path(app_base, 'work', conv)
 		make_private_folder(conv_path)!
 		read_dirs << conv_path
-		assets_dir := os.join_path(conv_path, 'assets')
-		make_private_folder(assets_dir)!
-		write_dirs << assets_dir
-		append_dirs << assets_dir
+		write_dirs << conv_path
+		append_dirs << conv_path
 	}
 
-	return app_dir_path, read_dirs, write_dirs, append_dirs
+	mut fontconfig_file := ''
+	if run.native_canvas && res_dir.len > 0 {
+		fc := os.join_path(res_dir, 'libs', 'dez-media', 'fonts.conf')
+		if os.is_file(fc) {
+			fontconfig_file = fc
+		}
+	}
+
+	_ = app_is_owned
+	return app_dir_path, read_dirs, write_dirs, append_dirs, fontconfig_file
 }
 
 pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
@@ -474,10 +536,31 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 	mut write_paths := [work_dir]
 	mut owned_write_paths := [work_dir]
 	mut append_create_paths := []string{}
+	mut env := map[string]string{}
 
 	if run.program == 'dez-ffmpeg' || run.program == 'dez-ffprobe' {
+		if run.app_folder != none || run.built_in_app != none || run.conversation_folder != none
+			|| run.native_canvas {
+			return error('A run of ${run.program} cannot have an app, a conversation folder, or a native library.')
+		}
 		check_ffmpeg_args(run.args)!
 		final_args = run.args.clone()
+		if c_dir := cache_dir() {
+			if c_dir !in read_paths {
+				read_paths << c_dir
+			}
+			if c_dir !in write_paths {
+				write_paths << c_dir
+			}
+		}
+		if a_dir := app_data_dir() {
+			assets_dir := os.join_path(a_dir, 'assets')
+			make_private_folder(assets_dir) or {}
+			if os.is_dir(assets_dir) {
+				write_paths << assets_dir
+				append_create_paths << assets_dir
+			}
+		}
 		if res_dir := resource_dir() {
 			fonts_dir := os.join_path(res_dir, 'fonts')
 			if os.is_dir(fonts_dir) {
@@ -486,25 +569,39 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 		}
 	} else if run.program == 'dez-deno' {
 		check_deno_user_args(run.args)!
-		if run.args.len == 0 {
-			return error('dez-deno requires a script path argument.')
+		if run.args.len != 1 {
+			return error('A run of dez-deno takes one argument, the name of a script file.')
 		}
 		script_rel := run.args[0]
 		_ := split_relative_path(script_rel)!
-		app_dir_path, extra_reads, extra_writes, extra_appends := resolve_deno_script_and_dirs(run)!
+		app_dir_path, extra_reads, extra_writes, extra_appends, fc_file := resolve_deno_script_and_dirs(run)!
 		for r in extra_reads {
 			read_paths << r
 		}
 		for w in extra_writes {
 			write_paths << w
+			if w !in owned_write_paths {
+				owned_write_paths << w
+			}
 		}
 		for a in extra_appends {
 			append_create_paths << a
 		}
 
-		script_abs := os.join_path(app_dir_path, ...script_rel.split('/'))
-		if !os.is_file(script_abs) {
-			return error('Deno entry script not found.')
+		// Script may live in work_dir (from staged input) or in app_dir_path
+		work_script := os.join_path(work_dir, ...script_rel.split('/'))
+		mut script_arg := './${script_rel}'
+		if !os.is_file(work_script) {
+			if app_dir_path.len > 0 {
+				app_script := os.join_path(app_dir_path, ...script_rel.split('/'))
+				if os.is_file(app_script) {
+					script_arg = app_script
+				} else {
+					return error('Deno entry script not found.')
+				}
+			} else {
+				return error('Deno entry script not found.')
+			}
 		}
 
 		mut deno_reads := [work_dir]
@@ -530,16 +627,28 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 			if os.is_file(imap) {
 				final_args << '--import-map=${imap}'
 			}
+			if run.native_canvas {
+				skia_node := os.join_path(res_dir, 'libs', 'skia-canvas', 'lib', 'skia.node')
+				if os.is_file(skia_node) {
+					final_args << '--allow-ffi=${skia_node}'
+				}
+				final_args << '--allow-env=https_proxy,HTTPS_PROXY,http_proxy,HTTP_PROXY,LC_ALL,LC_MESSAGES,LANG,LANGUAGE,SKIA_CANVAS_STRICT,LOG_HEAP'
+				if fc_file.len > 0 {
+					env['FONTCONFIG_FILE'] = fc_file
+				}
+			}
 		}
-		final_args << script_abs
-		if run.args.len > 1 {
-			final_args << run.args[1..]
-		}
+		final_args << script_arg
+		deno_dir := os.join_path(work_dir, 'deno-dir')
+		make_private_folder(deno_dir) or {}
+		env['DENO_DIR'] = deno_dir
 	}
 
-	mut env := map[string]string{}
 	if tz := run.time_zone {
-		if tz.len > 0 && !tz.contains('\0') {
+		if tz.len > 0 {
+			if !is_valid_time_zone(tz) {
+				return error('Invalid time zone: ${tz}')
+			}
 			env['TZ'] = tz
 		}
 	}
@@ -776,6 +885,11 @@ pub fn run_bundled_tool_with_opts(run ToolRun, allow_system bool, emit ToolEmitF
 	}
 	proc.use_pgroup = true
 	proc.set_redirect_stdio()
+	if !run.stdin && run.stdin_text == none {
+		$if !windows {
+			proc.set_stdin_path('/dev/null')
+		}
+	}
 	proc.run()
 
 	handle.mu.@lock()

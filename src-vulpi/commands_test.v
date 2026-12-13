@@ -57,8 +57,8 @@ fn test_command_surface_and_drag_drop_os() {
 	}
 
 	$if linux {
-		assert !dez_window_drag_drop_enabled()
-	} $else {
 		assert dez_window_drag_drop_enabled()
+	} $else {
+		assert !dez_window_drag_drop_enabled()
 	}
 }
