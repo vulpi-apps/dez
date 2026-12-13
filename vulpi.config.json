@@ -1,0 +1,47 @@
+{
+  "$schema": "https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json",
+  "app_id": "com.dez.app",
+  "name": "dez",
+  "version": "0.61.0",
+  "description": "Dez — AI-powered workspace and media studio",
+  "entry": "src-vulpi/main.v",
+  "distDir": "dist",
+  "devUrl": "http://localhost:1420",
+  "frontendBuild": "npm run build",
+  "window": {
+    "id": "main",
+    "title": "Dez",
+    "width": 1200,
+    "height": 820,
+    "min_width": 600,
+    "min_height": 400,
+    "resizable": true,
+    "visible": false,
+    "drag_drop_enabled": true
+  },
+  "webview": {
+    "disable_webrtc": true,
+    "disable_link_preconnect": true,
+    "origins": [
+      "vulpi://app",
+      "http://localhost:1420",
+      "dezapp://localhost",
+      "asset://localhost"
+    ]
+  },
+  "bundle": {
+    "bundle_id": "com.dez.app",
+    "icon": "src-vulpi/icons/icon.png",
+    "icns": "src-vulpi/icons/icon.icns",
+    "ico": "src-vulpi/icons/icon.ico",
+    "category": "AudioVideo",
+    "license": "GPL-3.0-or-later",
+    "entitlements": "src-vulpi/Entitlements.plist",
+    "external_bins": [
+      "src-vulpi/binaries/dez-ffmpeg",
+      "src-vulpi/binaries/dez-ffprobe",
+      "src-vulpi/binaries/dez-deno"
+    ],
+    "dmg_background": "src-vulpi/dmg/background.svg"
+  }
+}

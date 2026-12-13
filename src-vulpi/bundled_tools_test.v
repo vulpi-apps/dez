@@ -1,0 +1,193 @@
+module main
+
+import os
+import sync
+import vulpi.plugins.confinement
+
+fn setup_test_tools_env(tag string) string {
+	tmp := os.join_path(os.temp_dir(), 'dez_tools_test_${tag}_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	home := os.join_path(tmp, 'home')
+	cache := os.join_path(tmp, 'cache')
+	res := os.join_path(tmp, 'res')
+	os.mkdir_all(home) or {}
+	os.mkdir_all(cache) or {}
+	os.mkdir_all(os.join_path(res, 'binaries')) or {}
+	os.mkdir_all(os.join_path(res, 'builtin-apps', 'dez-cuts')) or {}
+	os.mkdir_all(os.join_path(res, 'libs')) or {}
+	os.write_file(os.join_path(res, 'libs', 'import_map.json'), '{"imports":{}}') or {}
+	os.write_file(os.join_path(res, 'builtin-apps', 'dez-cuts', 'main.ts'), 'console.log("ok")') or {}
+	os.setenv('HOME', home, true)
+	os.setenv('XDG_CACHE_HOME', cache, true)
+	set_resource_dir(res)
+	return tmp
+}
+
+fn cleanup_test_tools_env(tmp string) {
+	set_resource_dir('')
+	os.rmdir_all(tmp) or {}
+}
+
+fn create_fake_tool(res_dir string, name string, script string) !string {
+	p := os.join_path(res_dir, 'binaries', name)
+	os.write_file(p, script)!
+	os.chmod(p, 0o755)!
+	return p
+}
+
+fn test_text_decoder_split_utf8() {
+	mut dec := TextDecoder{}
+	// 4-byte emoji U+1F680 🚀 = F0 9F 9A 80 split across 3 pushes
+	assert dec.push([u8(0x61), 0xF0, 0x9F]) == 'a'
+	assert dec.push([u8(0x9A)]) == ''
+	assert dec.push([u8(0x80), 0x62]) == '🚀b'
+	assert dec.finish() == ''
+
+	// Incomplete trailing sequence emits U+FFFD on finish
+	assert dec.push([u8(0xE2), 0x82]) == ''
+	assert dec.finish() == '\uFFFD'
+}
+
+fn test_output_budget() {
+	mut b := new_output_budget(10)
+	assert b.consume(6)
+	assert b.consume(4)
+	assert !b.consume(1)
+	assert b.exceeded
+}
+
+fn test_program_rules_and_confinement_policy() {
+	tmp := setup_test_tools_env('rules')
+	defer { cleanup_test_tools_env(tmp) }
+	res := os.join_path(tmp, 'res')
+
+	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\nexit 0\n')!
+	_ = create_fake_tool(res, 'dez-deno', '#!/bin/sh\nexit 0\n')!
+
+	// Reject dangerous ffmpeg URL/script flags
+	mut bad_ff := false
+	check_ffmpeg_args(['-i', 'https://evil.com/x.mp4']) or { bad_ff = true }
+	assert bad_ff
+
+	mut bad_deno := false
+	check_deno_user_args(['--allow-net', 'main.ts']) or { bad_deno = true }
+	assert bad_deno
+
+	prep := prepare_tool_run(ToolRun{
+		run_id:              'run-deno-1'
+		program:             'dez-deno'
+		args:                ['main.ts', '--flag']
+		built_in_app:        'dez-cuts'
+		conversation_folder: 'conv_abc'
+		timeout_ms:          5000
+	}, false)!
+
+	assert prep.args.contains('--no-prompt')
+	assert prep.args.contains('--v8-flags=--max-old-space-size=${default_deno_memory_mb}')
+	assert prep.policy.max_data_bytes == u64(2) * 1024 * 1024 * 1024
+	assert prep.policy.max_memory_bytes == u64(2) * 1024 * 1024 * 1024
+	assert prep.policy.deny_symlinks
+	assert prep.policy.strict_seccomp
+	assert prep.policy.isolate_process_group
+	assert !prep.policy.allow_network
+	assert prep.policy.owned_write_paths == [prep.work_dir]
+	assert prep.policy.append_create_paths.len == 1
+	assert prep.policy.append_create_paths[0].ends_with('assets')
+}
+
+@[heap]
+struct ToolCapture {
+mut:
+	mu     &sync.Mutex = sync.new_mutex()
+	events []string
+}
+
+const g_test_tool_cap = &ToolCapture{}
+
+fn capture_tool_ev(ev string) {
+	mut cap := unsafe { g_test_tool_cap }
+	cap.mu.@lock()
+	cap.events << ev
+	cap.mu.unlock()
+}
+
+fn test_kept_cancels_ring_and_live_execution() {
+	$if windows {
+		return
+	}
+	tmp := setup_test_tools_env('live')
+	defer { cleanup_test_tools_env(tmp) }
+	res := os.join_path(tmp, 'res')
+
+	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\necho "out-line"\necho "err-line" >&2\nexit 0\n')!
+
+	mut cap := unsafe { g_test_tool_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	run_bundled_tool_with_opts(ToolRun{
+		run_id:  'live-run-1'
+		program: 'dez-ffmpeg'
+		args:    ['-version']
+	}, false, capture_tool_ev)
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	joined := evs.join('\n')
+	assert joined.contains('out-line')
+	assert joined.contains('err-line')
+	assert joined.contains('"kind":"exited","code":0')
+
+	// Test KEPT_CANCELS ring limit of 16
+	for i := 0; i < kept_cancels + 4; i++ {
+		_ = cancel_bundled_tool('ring-${i}')
+	}
+	assert !was_recently_cancelled('ring-0')
+	assert was_recently_cancelled('ring-${kept_cancels + 3}')
+}
+
+fn test_system_ffmpeg_ffprobe_and_confinement_filters() {
+	tmp := setup_test_tools_env('sysff')
+	defer { cleanup_test_tools_env(tmp) }
+
+	if ffprobe_bin := os.find_abs_path_of_executable('ffprobe') {
+		resolved := resolve_tool_path_with_system_fallback('dez-ffprobe', true)!
+		assert resolved == ffprobe_bin
+
+		prep := prepare_tool_run(ToolRun{
+			run_id:  'sys-ffprobe-prep'
+			program: 'dez-ffprobe'
+			args:    ['-version']
+		}, true)!
+		confinement.validate_policy(prep.policy)!
+		$if linux {
+			seccomp_prog := confinement.build_seccomp_filter(prep.policy)
+			assert seccomp_prog.len > 0
+		}
+
+		mut cap := unsafe { g_test_tool_cap }
+		cap.mu.@lock()
+		cap.events.clear()
+		cap.mu.unlock()
+
+		run_bundled_tool_with_opts(ToolRun{
+			run_id:  'sys-ffprobe-live'
+			program: 'dez-ffprobe'
+			args:    ['-version']
+		}, true, capture_tool_ev)
+
+		cap.mu.@lock()
+		evs := cap.events.clone()
+		cap.mu.unlock()
+		joined := evs.join('\n')
+		assert joined.contains('ffprobe version')
+		assert joined.contains('"kind":"exited","code":0')
+	}
+
+	if ffmpeg_bin := os.find_abs_path_of_executable('ffmpeg') {
+		resolved := resolve_tool_path_with_system_fallback('dez-ffmpeg', true)!
+		assert resolved == ffmpeg_bin
+	}
+}
