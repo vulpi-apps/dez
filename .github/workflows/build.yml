@@ -112,8 +112,8 @@ jobs:
             patchelf \
             pkg-config
 
-      - name: Run V backend unit tests
-        run: v -cc ${{ matrix.v_cc }} test src-vulpi
-
       - name: Build release binary via Vulpi CLI
         run: npx vulpi build --profile release
+
+      - name: Run V backend unit tests
+        run: v -cc ${{ matrix.v_cc }} test src-vulpi

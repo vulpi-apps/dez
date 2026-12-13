@@ -163,9 +163,7 @@ export async function startApp (options: AppOptions = {}): Promise<RunningApp> {
   const port = await findFreePort()
 
   const driverBin = process.env.DEZ_E2E_NATIVE_DRIVER || 'WebKitWebDriver'
-  const args = ['--port', String(port)]
-
-  const driver = spawn(driverBin, args, {
+  const driver = spawn(driverBin, [`--port=${port}`], {
     cwd: repoRoot,
     detached: true,
     env: {
