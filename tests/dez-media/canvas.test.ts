@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useShippedFonts } from '../../src-tauri/libs/dez-media/canvas.js'
+import { useShippedFonts } from '../../src-vulpi/libs/dez-media/canvas.js'
 import { SHIPPED_FONTS } from '../../src/model/tools/videoFonts'
 
 // skia-canvas loads a native file, which only a Deno run of Dez has (the e2e

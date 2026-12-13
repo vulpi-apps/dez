@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import align from '../../src-tauri/builtin-apps/dez-align/main'
-import beats from '../../src-tauri/builtin-apps/dez-beats/main'
-import onsets from '../../src-tauri/builtin-apps/dez-onsets/main'
+import align from '../../src-vulpi/builtin-apps/dez-align/main'
+import beats from '../../src-vulpi/builtin-apps/dez-beats/main'
+import onsets from '../../src-vulpi/builtin-apps/dez-onsets/main'
 import { alignInputs, anchorInput, clickTrack, oracle } from '../dez-media/testing'
 import { input, testRun, type TestRun } from './testing'
 

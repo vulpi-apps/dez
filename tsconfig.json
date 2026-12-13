@@ -17,18 +17,18 @@
     "allowJs": true,
     /* The code of dez-media and of the built-in apps imports the libraries
        by their names in the import map of the Deno runs
-       (src-tauri/libs/import_map.json). Chart.js and opentype.js ship no
+       (src-vulpi/libs/import_map.json). Chart.js and opentype.js ship no
        types there, so their types come from their JavaScript */
     "paths": {
-      "dez-media": ["./src-tauri/libs/dez-media/mod.js"],
-      "dez-media/canvas": ["./src-tauri/libs/dez-media/canvas.js"],
-      "dez-media/frames": ["./src-tauri/libs/dez-media/frames.js"],
-      "dez-media/scene": ["./src-tauri/libs/dez-media/scene.js"],
-      "skia-canvas": ["./src-tauri/libs/skia-canvas/lib/index.d.ts"],
-      "chart.js": ["./src-tauri/libs/chart.js/dist/chart.js"],
-      "opentype.js": ["./src-tauri/libs/opentype.js/dist/opentype.mjs"],
-      "wanim": ["./src-tauri/libs/wanim/dist/index.d.ts"],
-      "@wanimjs/wanim": ["./src-tauri/libs/wanim/dist/index.d.ts"]
+      "dez-media": ["./src-vulpi/libs/dez-media/mod.js"],
+      "dez-media/canvas": ["./src-vulpi/libs/dez-media/canvas.js"],
+      "dez-media/frames": ["./src-vulpi/libs/dez-media/frames.js"],
+      "dez-media/scene": ["./src-vulpi/libs/dez-media/scene.js"],
+      "skia-canvas": ["./src-vulpi/libs/skia-canvas/lib/index.d.ts"],
+      "chart.js": ["./src-vulpi/libs/chart.js/dist/chart.js"],
+      "opentype.js": ["./src-vulpi/libs/opentype.js/dist/opentype.mjs"],
+      "wanim": ["./src-vulpi/libs/wanim/dist/index.d.ts"],
+      "@wanimjs/wanim": ["./src-vulpi/libs/wanim/dist/index.d.ts"]
     },
 
     /* Linting */
@@ -42,8 +42,8 @@
     "src/**/*.d.ts",
     "src/**/*.tsx",
     "src/**/*.vue",
-    "src-tauri/libs/dez-media/**/*.js",
-    "src-tauri/builtin-apps/**/*.ts",
+    "src-vulpi/libs/dez-media/**/*.js",
+    "src-vulpi/builtin-apps/**/*.ts",
     "tests/dez-media/**/*.ts",
     "tests/builtin-apps/**/*.ts",
     "tests/wanim/**/*.ts"

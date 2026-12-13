@@ -679,7 +679,7 @@ describe('app frames audit', () => {
 
   it('serves the shipped libraries in the folder of each app, and only for a read', async () => {
     const library = 'fft.js/lib/fft.esm.js'
-    const shipped = fs.readFileSync(new URL(`../../src-tauri/libs/${library}`, import.meta.url), 'utf8')
+    const shipped = fs.readFileSync(new URL(`../../src-vulpi/libs/${library}`, import.meta.url), 'utf8')
     expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`)).toEqual(['200', 'text/javascript; charset=utf-8', shipped])
 
     // The resource folder of the debug build has the fonts next to the

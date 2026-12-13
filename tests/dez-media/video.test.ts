@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { f32Samples, namingInput, rgbFrames } from '../../src-tauri/libs/dez-media/decoded.js'
-import { cuts, syncCheck } from '../../src-tauri/libs/dez-media/video.js'
+import { f32Samples, namingInput, rgbFrames } from '../../src-vulpi/libs/dez-media/decoded.js'
+import { cuts, syncCheck } from '../../src-vulpi/libs/dez-media/video.js'
 import { closeValues, CUT_HEIGHT, CUT_WIDTH, cutFrames, inputHash, oracle } from './testing'
 
 describe('dez-media cuts against cuts.py with NumPy', () => {

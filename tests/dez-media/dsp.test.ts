@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { argmax, argmin, convolve, correlate, diff, hann, histogram, mean, median, rfft, std, stft } from '../../src-tauri/libs/dez-media/dsp.js'
+import { argmax, argmin, convolve, correlate, diff, hann, histogram, mean, median, rfft, std, stft } from '../../src-vulpi/libs/dez-media/dsp.js'
 import { closeValues, oracle } from './testing'
 
 const { primitives } = oracle

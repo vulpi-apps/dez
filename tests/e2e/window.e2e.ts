@@ -54,24 +54,31 @@ async function windowState (browser: E2EBrowser): Promise<WindowState> {
   return browser.execute(async () => {
     interface Point { x: number; y: number }
     interface Size { width: number; height: number }
-    const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+    interface MonitorInfo { x: number; y: number; width: number; height: number }
+    const vulpi = Reflect.get(window, '__vulpi__') as {
       invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
     }
-    const label = { label: 'main' }
-    const [visible, scale, inner, position, monitors] = await Promise.all([
-      internals.invoke('plugin:window|is_visible', label),
-      internals.invoke('plugin:window|scale_factor', label),
-      internals.invoke('plugin:window|inner_size', label),
-      internals.invoke('plugin:window|outer_position', label),
-      internals.invoke('plugin:window|available_monitors'),
-    ]) as [boolean, number, Size, Point, { workArea: { position: Point; size: Size } }[]]
+    const parse = <T>(raw: unknown): T => typeof raw === 'string' ? JSON.parse(raw) as T : raw as T
+    const winArgs = { window_id: 0 }
+    const [visibleRaw, scaleRaw, innerRaw, positionRaw, monitorsRaw] = await Promise.all([
+      vulpi.invoke('is_window_visible'),
+      vulpi.invoke('window.scale_factor', winArgs),
+      vulpi.invoke('window.inner_size', winArgs),
+      vulpi.invoke('window.outer_position', winArgs),
+      vulpi.invoke('window.available_monitors', winArgs),
+    ])
+    const visible = parse<boolean>(visibleRaw)
+    const scale = Number(parse<number>(scaleRaw))
+    const inner = parse<Size>(innerRaw)
+    const position = parse<Point>(positionRaw)
+    const monitors = parse<MonitorInfo[]>(monitorsRaw)
     return {
       visible,
       width: Math.round(inner.width / scale),
       height: Math.round(inner.height / scale),
       ...position,
       scale,
-      workAreas: monitors.map(({ workArea }) => ({ ...workArea.position, ...workArea.size })),
+      workAreas: monitors.map(({ x, y, width, height }) => ({ x, y, width, height })),
     }
   })
 }
@@ -142,11 +149,11 @@ describe('window geometry', () => {
   // the window got larger at each launch.
   it('saves a resize and a move, and restores them after a relaunch', async () => {
     await browser.execute(async (size: typeof RESIZED, position: typeof MOVED) => {
-      const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+      const vulpi = Reflect.get(window, '__vulpi__') as {
         invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
       }
-      await internals.invoke('plugin:window|set_size', { label: 'main', value: { Logical: size } })
-      await internals.invoke('plugin:window|set_position', { label: 'main', value: { Physical: position } })
+      await vulpi.invoke('window.set_size', { window_id: 0, width: size.width, height: size.height, logical: true })
+      await vulpi.invoke('window.set_position', { window_id: 0, x: position.x, y: position.y, logical: false })
     }, RESIZED, MOVED)
     await waitForValue(browser, 'saved size', async () => {
       const saved = await savedGeometry()
@@ -172,10 +179,10 @@ describe('window geometry', () => {
     // At once: createSession returns when the window shows, and the first
     // save comes at least 500 ms after the rest of the startup.
     await browser.execute(async (size: typeof GROWN) => {
-      const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+      const vulpi = Reflect.get(window, '__vulpi__') as {
         invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
       }
-      await internals.invoke('plugin:window|set_size', { label: 'main', value: { Logical: size } })
+      await vulpi.invoke('window.set_size', { window_id: 0, width: size.width, height: size.height, logical: true })
     }, GROWN)
     await waitFor(browser, 'header.tab-bar', 60_000)
     // Under Wayland the saved size also holds the frame: growth this large
@@ -197,21 +204,22 @@ describe('window geometry', () => {
   // 2.10. Under Wayland it passes either way.
   it('reads the monitors many times while the window answers other calls', async () => {
     const reads = await browser.execute(async () => {
-      const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+      const vulpi = Reflect.get(window, '__vulpi__') as {
         invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
       }
       let count = 0
+      const winArgs = { window_id: 0 }
       const readMonitors = async () => {
         for (let i = 0; i < 300; i++) {
-          await internals.invoke('plugin:window|available_monitors')
-          await internals.invoke('plugin:window|primary_monitor')
+          await vulpi.invoke('window.available_monitors', winArgs)
+          await vulpi.invoke('window.primary_monitor', winArgs)
           count++
         }
       }
       const readWindow = async () => {
         for (let i = 0; i < 300; i++) {
-          await internals.invoke('plugin:window|outer_position', { label: 'main' })
-          await internals.invoke('plugin:window|inner_size', { label: 'main' })
+          await vulpi.invoke('window.outer_position', winArgs)
+          await vulpi.invoke('window.inner_size', winArgs)
         }
       }
       await Promise.all([readMonitors(), readMonitors(), readMonitors(), readMonitors(), readWindow(), readWindow()])

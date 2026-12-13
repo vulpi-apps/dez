@@ -24,16 +24,16 @@ describe('parseArgs', () => {
 });
 
 describe('programNames', () => {
-  it('reads the names of `bundle.externalBin`, as build.rs does', () => {
-    expect(programNames({ bundle: { externalBin: ['binaries/dez-ffmpeg', 'binaries/dez-ffprobe'] } }))
+  it('reads the names of `bundle.external_bins` from vulpi.config.json', () => {
+    expect(programNames({ bundle: { external_bins: ['src-vulpi/binaries/dez-ffmpeg', 'src-vulpi/binaries/dez-ffprobe'] } }))
       .toEqual(['dez-ffmpeg', 'dez-ffprobe']);
   });
 
-  it('refuses a config with no list, and an entry that is not `binaries/<name>`', () => {
-    expect(() => programNames({ bundle: {} })).toThrow('src-tauri/tauri.conf.json has no `bundle.externalBin` list.');
-    for (const entry of ['dez-ffmpeg', 'binaries/', 'binaries/sub/dez-ffmpeg', '../binaries/dez-ffmpeg', 7]) {
-      expect(() => programNames({ bundle: { externalBin: ['binaries/dez-ffprobe', entry] } }))
-        .toThrow(`must be "binaries/<name>", and one is ${JSON.stringify(entry)}.`);
+  it('refuses a config with no list, and an entry that is not `src-vulpi/binaries/<name>`', () => {
+    expect(() => programNames({ bundle: {} })).toThrow('vulpi.config.json has no `bundle.external_bins` list.');
+    for (const entry of ['dez-ffmpeg', 'src-vulpi/binaries/', 'src-vulpi/binaries/sub/dez-ffmpeg', '../src-vulpi/binaries/dez-ffmpeg', 7]) {
+      expect(() => programNames({ bundle: { external_bins: ['src-vulpi/binaries/dez-ffprobe', entry] } }))
+        .toThrow(`must be "src-vulpi/binaries/<name>", and one is ${JSON.stringify(entry)}.`);
     }
   });
 });
@@ -60,7 +60,7 @@ describe('pinnedPrograms', () => {
   it('refuses a target that the manifest has no program for, and a part of a target', () => {
     expect(() => pinnedPrograms(manifest, names, 'aarch64-apple-darwin')).toThrow(
       'Dez has no dez-ffmpeg program for the target aarch64-apple-darwin: ' +
-        'src-tauri/binaries/manifest.json does not name dez-ffmpeg-aarch64-apple-darwin.'
+        'src-vulpi/binaries/manifest.json does not name dez-ffmpeg-aarch64-apple-darwin.'
     );
     expect(() => pinnedPrograms(manifest, names, 'gnu')).toThrow(/does not name dez-ffmpeg-gnu\.$/);
   });
@@ -76,7 +76,7 @@ describe('pinnedPrograms', () => {
       const entry = { ...pin('c'), [missing]: undefined };
       const files = { ...manifest.files, 'dez-ffmpeg-x86_64-unknown-linux-gnu': entry };
       expect(() => pinnedPrograms({ files }, names, 'x86_64-unknown-linux-gnu')).toThrow(
-        /^src-tauri\/binaries\/manifest\.json names no URL, size, or SHA-256 for dez-ffmpeg-x86_64-unknown-linux-gnu\. /
+        /^src-vulpi\/binaries\/manifest\.json names no URL, size, or SHA-256 for dez-ffmpeg-x86_64-unknown-linux-gnu\. /
       );
     }
   });
@@ -102,7 +102,7 @@ describe('pinnedPrograms', () => {
     for (const zip of [null, {}, { ...zipPin.zip, member: undefined }, { ...zipPin.zip, size: '3' }, { ...zipPin.zip, sha256: undefined }]) {
       const files = { ...zipFiles, 'dez-deno-x86_64-unknown-linux-gnu': { ...zipPin, zip } };
       expect(() => pinnedPrograms({ files }, ['dez-deno'], 'x86_64-unknown-linux-gnu')).toThrow(
-        /^src-tauri\/binaries\/manifest\.json names no file, size, or SHA-256 for the zip file of dez-deno-x86_64-unknown-linux-gnu\. /
+        /^src-vulpi\/binaries\/manifest\.json names no file, size, or SHA-256 for the zip file of dez-deno-x86_64-unknown-linux-gnu\. /
       );
     }
   });
@@ -143,7 +143,7 @@ describe('pinnedNativeFiles', () => {
 
   it('refuses a target that a native library has no pin for', () => {
     expect(() => pinnedNativeFiles(manifest, 'aarch64-apple-darwin')).toThrow(
-      'Dez has no native file of skia-canvas for the target aarch64-apple-darwin: src-tauri/libs/manifest.json does not name one.'
+      'Dez has no native file of skia-canvas for the target aarch64-apple-darwin: src-vulpi/libs/manifest.json does not name one.'
     );
   });
 
@@ -151,7 +151,7 @@ describe('pinnedNativeFiles', () => {
     for (const broken of [{ url: undefined }, { size: '7' }, { tgz: { ...nativePin.tgz, sha256: undefined } }, { tgz: undefined }]) {
       const native = { file: 'lib/skia.node', targets: { [target]: { ...nativePin, ...broken } } };
       expect(() => pinnedNativeFiles({ libraries: { 'skia-canvas': { native } } }, target)).toThrow(
-        `src-tauri/libs/manifest.json names no URL, size, or SHA-256 for skia-canvas/lib/skia.node of ${target}.`
+        `src-vulpi/libs/manifest.json names no URL, size, or SHA-256 for skia-canvas/lib/skia.node of ${target}.`
       );
     }
   });
@@ -159,7 +159,7 @@ describe('pinnedNativeFiles', () => {
 
 describe('fetchPinnedFile', () => {
   const NAME = 'dez-ffmpeg-x86_64-unknown-linux-gnu';
-  const PINNED_BY = 'src-tauri/binaries/manifest.json';
+  const PINNED_BY = 'src-vulpi/binaries/manifest.json';
   const program = Buffer.from('\x7fELF the bytes of the pinned program');
   // Another file of the same size, so only the SHA-256 tells the two apart.
   const otherProgram = Buffer.from(program).fill('x', 5, 9);
@@ -232,7 +232,7 @@ describe('fetchPinnedFile', () => {
   it('refuses a download that is not the pinned file, and puts nothing under the name of the program', async () => {
     served['/release/ffmpeg'] = otherProgram;
     await expect(fetchProgram(pinned())).rejects.toThrow(
-      `/release/ffmpeg is not the file that src-tauri/binaries/manifest.json names.\n` +
+      `/release/ffmpeg is not the file that src-vulpi/binaries/manifest.json names.\n` +
         `  named: ${program.length} bytes, SHA-256 ${sha256(program)}\n` +
         `  got:   ${otherProgram.length} bytes, SHA-256 ${sha256(otherProgram)}`
     );
@@ -276,7 +276,7 @@ describe('fetchPinnedFile', () => {
     it('refuses a download that is not the pinned zip file, and puts nothing under the name of the program', async () => {
       served['/release/deno.zip'] = otherZip;
       await expect(fetchProgram(zipPinned())).rejects.toThrow(
-        `/release/deno.zip is not the file that src-tauri/binaries/manifest.json names.\n` +
+        `/release/deno.zip is not the file that src-vulpi/binaries/manifest.json names.\n` +
           `  named: ${zip.length} bytes, SHA-256 ${sha256(zip)}\n` +
           `  got:   ${otherZip.length} bytes, SHA-256 ${sha256(otherZip)}`
       );
@@ -287,7 +287,7 @@ describe('fetchPinnedFile', () => {
       served['/release/deno.zip'] = otherZip;
       const { url } = zipPinned();
       await expect(fetchProgram(zipPinned(otherZip))).rejects.toThrow(
-        `The file deno of ${url} is not the file that src-tauri/binaries/manifest.json names.\n` +
+        `The file deno of ${url} is not the file that src-vulpi/binaries/manifest.json names.\n` +
           `  named: ${program.length} bytes, SHA-256 ${sha256(program)}\n` +
           `  got:   ${otherProgram.length} bytes, SHA-256 ${sha256(otherProgram)}`
       );
@@ -305,10 +305,10 @@ describe('fetchPinnedFile', () => {
 
   // The native file of a library: it comes in an npm package (a `.tar.gz`
   // file), goes into a folder of the libs folder, and the download folder
-  // is in another folder (src-tauri/binaries/ in main).
+  // is in another folder (src-vulpi/binaries/ in main).
   describe('for a native file in an npm package', () => {
     const NATIVE = 'skia-canvas/lib/skia.node';
-    const LIBS_PINNED_BY = 'src-tauri/libs/manifest.json';
+    const LIBS_PINNED_BY = 'src-vulpi/libs/manifest.json';
     const tgz = tarGzFile([{ name: 'package/package.json', text: '{}' }, { name: 'package/skia.node', text: program.toString('latin1') }]);
     const otherTgz = tarGzFile([{ name: 'package/skia.node', text: otherProgram.toString('latin1') }]);
     let libs;

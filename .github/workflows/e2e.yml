@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches:
-      - master
+      - main
   # Reusable entry point so the release workflow can gate builds on these
   # tests passing for the tagged commit.
   workflow_call:
@@ -18,6 +18,7 @@ env:
   # reusable workflow does not get its caller's env, so this one sets it.
   # See the header of the action's action.yml for all the rules.
   NODE_OPTIONS: --use-openssl-ca
+  VJOBS: "1"
 
 # Every job removes the compromised eMudhra CA roots in its first step,
 # before any network request (see the e2e job). A new job must do the same.
@@ -25,43 +26,25 @@ jobs:
   e2e:
     name: E2E (Linux, WebDriver, ${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04
-    # 3x the run time in the v0.13.0 release, rounded up. That run was from
-    # before the shards, when one runner ran all the specs.
     timeout-minutes: 46
 
-    # The specs run one file at a time, so six runners each run about a
-    # sixth of the files (`vitest --shard`). Vitest splits by file count,
-    # not by run time. The 6 in `name` and in the test step must match the
-    # length of `shard`.
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
 
     env:
-      # Pin the native WebDriver so tauri-driver never has to guess its
-      # location; the webkit2gtk-driver apt package installs it here.
+      # Pin the native WebDriver; the webkit2gtk-driver apt package installs it here.
       DEZ_E2E_NATIVE_DRIVER: /usr/bin/WebKitWebDriver
 
     steps:
-      # Must be the first step, before any HTTPS request. Shared by all
-      # okTurtles repos; its action.yml header gives the reasons and rules.
-      # https://github.com/okTurtles/libcheloniajs/blob/main/.github/actions/fix-ubuntu-ca-roots/action.yml
       - name: Fix Ubuntu runner CA root bundle
         id: ca-roots
         uses: okTurtles/libcheloniajs/.github/actions/fix-ubuntu-ca-roots@main
 
-      # No `lfs: true`: the checkout leaves a small pointer file in the
-      # place of every Git LFS file, and the next step gets the files, from
-      # a cache when it can.
       - name: Checkout
         uses: actions/checkout@v7
 
-      # The build needs two kinds of Git LFS files. Vite inlines
-      # src/assets/sounds/ding.mp3: a pointer file gives no build error,
-      # and only the sound fails to play. src-tauri/build.rs checks the
-      # fonts, and stops the build on a pointer file. The header of the
-      # action tells why the checkout does not pull them.
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
 
@@ -71,52 +54,33 @@ jobs:
           node-version: 24
           cache: npm
 
-      # The programs that Dez ships (ffmpeg, ffprobe, Deno) are not in Git:
-      # a script downloads those of this platform, and takes only the files
-      # that src-tauri/binaries/manifest.json pins. src-tauri/build.rs
-      # checks them again, and stops the build when one is missing. The
-      # script needs Node, so the step is after the Node setup. The header
-      # of the action tells the rest.
       - name: Fetch bundled programs
         uses: ./.github/actions/fetch-programs
         with:
           target: x86_64-unknown-linux-gnu
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --min-release-age=0
 
-      # Fail fast on harness/spec type errors before the slow native steps
-      # (apt + cargo + tauri build). Needs only the npm-installed typescript.
+      # Fail fast on harness/spec type errors before native build steps.
       - name: Type-check E2E harness
         run: npm run typecheck:e2e
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      # Must run before `cargo install tauri-driver` so the installed
-      # binary (in ~/.cargo/bin) and the build target dir are cached.
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          workspaces: src-tauri
-          # All shards build the same thing and share one cache key, so
-          # only one of them saves it.
-          save-if: ${{ matrix.shard == 1 }}
+          version: 4446856e74ef128041009d756a0edbf8967a7130
 
-      - name: Install tauri-driver
-        run: cargo install tauri-driver --locked
+      - name: Install Vulpi module
+        run: |
+          rm -rf ~/.vmodules/vulpi
+          mkdir -p ~/.vmodules
+          git clone --depth 1 --branch v0.16.3 https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
 
       # dbus-daemon and python3-gi run the fake notification server of
       # tests/e2e/harness/notificationServer.py. WebKitGTK plays sound and
-      # video with GStreamer. gstreamer1.0-plugins-good has the MP3 decoder
-      # (mpg123audiodec) of the reply-done sound, and the WAV parser and the
-      # WebM demuxer with the VP9 decoder of the clips of
-      # tests/e2e/media-player.e2e.ts. gstreamer1.0-plugins-base has the Opus
-      # decoder of the clips with sound that tests/e2e/video-tool.e2e.ts
-      # makes. A test clip must be in a format that these packages decode,
-      # except the clips of the tests of a clip that the computer cannot
-      # play (NOT_A_CLIP and magicYuvClip of tests/e2e/harness/media.ts).
-      - name: Install Tauri Linux dependencies
+      # video with GStreamer.
+      - name: Install Vulpi Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -124,10 +88,11 @@ jobs:
             file \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libxdo-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libssl-dev \
             patchelf \
+            pkg-config \
             xdg-utils \
             webkit2gtk-driver \
             xvfb \
@@ -136,14 +101,12 @@ jobs:
             gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good
 
-      - name: Build debug app (no bundle)
-        run: npm run tauri build -- --debug --no-bundle
+      - name: Build debug app
+        run: npx vulpi build --profile dev
 
       - name: Run E2E tests under Xvfb
         run: xvfb-run -a npm run test:e2e -- --shard=${{ matrix.shard }}/6
 
-      # upload-artifact sends the runtime token over HTTPS, so skip it when
-      # the CA fix failed and the bundle can still trust a removed root.
       - name: Upload failure screenshots
         if: failure() && steps.ca-roots.outcome == 'success'
         uses: actions/upload-artifact@v7

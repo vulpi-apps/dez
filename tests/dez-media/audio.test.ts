@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { align, ALIGN_RATE, ANCHOR_RATE, BEAT_RATE, beatGrid, onsetEnvelope, onsets, tempo, trackBeats } from '../../src-tauri/libs/dez-media/audio.js'
-import { stft } from '../../src-tauri/libs/dez-media/dsp.js'
+import { align, ALIGN_RATE, ANCHOR_RATE, BEAT_RATE, beatGrid, onsetEnvelope, onsets, tempo, trackBeats } from '../../src-vulpi/libs/dez-media/audio.js'
+import { stft } from '../../src-vulpi/libs/dez-media/dsp.js'
 import { alignInputs, anchorInput, clickTrack, closeValues, inputHash, oracle } from './testing'
 
 const HOP = 256

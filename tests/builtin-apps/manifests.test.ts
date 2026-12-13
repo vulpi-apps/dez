@@ -12,7 +12,7 @@ import { parseSubcommandCall } from '../../src/model/tools/subcommands'
 import { CONVERSATION_ID } from '../../src/model/tools/testing'
 import { VIDEO_TOOL } from '../../src/model/tools/videoTool'
 
-const FOLDER = new URL('../../src-tauri/builtin-apps/', import.meta.url)
+const FOLDER = new URL('../../src-vulpi/builtin-apps/', import.meta.url)
 const names = readdirSync(FOLDER)
 
 // Dez lists, reads, and runs each folder of builtin-apps/ as an app of

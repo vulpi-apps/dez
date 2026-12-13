@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { machine } from 'node:os';
 
-// Runs `tauri build --bundles appimage` (extra arguments are passed on) with
+// Runs `vulpi bundle --format appimage` (extra arguments are passed on) with
 // the GStreamer paths that the AppImage bundler needs on this host.
 //
-// Why: `bundle.linux.appimage.bundleMediaFramework` (tauri.conf.json) makes
+// Why: `bundle.bundle_media_framework` (vulpi.config.json) makes
 // the bundler run linuxdeploy-plugin-gstreamer, which copies the host's
 // GStreamer plugins into the AppImage so that it can play the reply-done
 // sound. That plugin looks for them only in Debian's multiarch path, then in
@@ -14,8 +14,6 @@ import { machine } from 'node:os';
 // (gst-plugin-scanner) in /usr/libexec/gstreamer-1.0. The plugin reads
 // GSTREAMER_PLUGINS_DIR and GSTREAMER_HELPERS_DIR; values that the caller
 // sets are kept.
-//
-// https://github.com/tauri-apps/linuxdeploy-plugin-gstreamer/blob/master/linuxdeploy-plugin-gstreamer.sh
 
 const debianLibDir = `/usr/lib/${machine()}-linux-gnu`;
 const env = { ...process.env };
@@ -50,9 +48,9 @@ if (spawnSync('patchelf', ['--version'], { stdio: 'ignore' }).error) {
 }
 
 const result = spawnSync(
-  'tauri',
-  ['build', '--bundles', 'appimage', ...process.argv.slice(2)],
+  'vulpi',
+  ['bundle', '--format', 'appimage', ...process.argv.slice(2)],
   { stdio: 'inherit', env }
 );
-if (result.error) console.error('build-linux-appimage: could not run tauri:', result.error);
+if (result.error) console.error('build-linux-appimage: could not run vulpi:', result.error);
 process.exit(result.status ?? 1);

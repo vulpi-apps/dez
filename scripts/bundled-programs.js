@@ -15,19 +15,19 @@ import { gunzipSync, inflateRawSync } from 'node:zlib';
 // scripts share: the rule of the manifest, the files of a GitHub release,
 // and the version check of a downloaded program.
 //
-// The programs are not in Git (src-tauri/.gitignore). manifest.json of
+// The programs are not in Git (src-vulpi/.gitignore). manifest.json of
 // their folder pins the URL, the size, and the SHA-256 of each one: a
-// script, and src-tauri/build.rs, takes only a file that has the size and
+// script, and src-vulpi/manifest_check.v, takes only a file that has the size and
 // the SHA-256 of its pin. The native files of the shipped libraries
-// (src-tauri/libs/, scripts/update-libs.js) follow the same rule, with
+// (src-vulpi/libs/, scripts/update-libs.js) follow the same rule, with
 // their own manifest.
 
 // The folder of the programs, and the name of its manifest in a text for a
 // reader.
-export const BINARIES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri', 'binaries');
-export const MANIFEST_NAME = 'src-tauri/binaries/manifest.json';
+export const BINARIES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-vulpi', 'binaries');
+export const MANIFEST_NAME = 'src-vulpi/binaries/manifest.json';
 
-// The mode of a program file. Tauri copies the file next to the Dez program
+// The mode of a program file. Vulpi copies the file next to the Dez program
 // with its mode.
 export const PROGRAM_MODE = 0o755;
 
@@ -35,7 +35,7 @@ export const PROGRAM_MODE = 0o755;
 // name of its manifest in a text for a reader, and the mode of a native
 // file of a library (Deno loads it; nothing runs it as a program).
 export const LIBS_DIR = join(BINARIES_DIR, '..', 'libs');
-export const LIBS_MANIFEST_NAME = 'src-tauri/libs/manifest.json';
+export const LIBS_MANIFEST_NAME = 'src-vulpi/libs/manifest.json';
 export const NATIVE_MODE = 0o644;
 
 // The build targets that Dez ships programs for, as Rust target triples.

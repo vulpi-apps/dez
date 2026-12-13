@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { chartConfig, chartParameters, chartTable } from '../../src-tauri/builtin-apps/dez-chart/config'
-import { APP, DEFAULT_FONT, TITLE_PARAMETERS, titleParameters } from '../../src-tauri/builtin-apps/dez-title/parameters'
+import { chartConfig, chartParameters, chartTable } from '../../src-vulpi/builtin-apps/dez-chart/config'
+import { APP, DEFAULT_FONT, TITLE_PARAMETERS, titleParameters } from '../../src-vulpi/builtin-apps/dez-title/parameters'
 import { VIDEO_ALIASES } from '../../src/model/tools/appAliases'
 import { SHIPPED_FONTS } from '../../src/model/tools/videoFonts'
 

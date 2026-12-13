@@ -1,6 +1,6 @@
 import sbp from '@sbp/sbp'
-import { convertFileSrc, isTauri } from '@tauri-apps/api/core'
-import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { convertFileSrc, isBridgeAvailable } from '@vulpi-apps/api'
+import { getCurrentWebview } from '@vulpi-apps/window'
 import { changeColors } from '../model/chat/imageColors'
 import {
   svgOfPng,
@@ -350,19 +350,16 @@ export default sbp('sbp/selectors/register', {
     }
   },
 
-  // Tauri's native file drop is on only on Linux (tauri.linux.conf.json; see
-  // run() in src-tauri/src/lib.rs). Its drop event gives the paths of the
-  // dropped files and the drop point; the editor takes the drop when the
-  // point is on its text.
+  // Vulpi's native file drop is enabled on Linux (main.v). Its drop event
+  // gives the paths of the dropped files and the drop point; the editor takes
+  // the drop when the point is on its text.
   async 'dez.controller/images/watchFileDrops' (): Promise<void> {
-    if (fileDropsWatched || !isTauri()) return
+    if (fileDropsWatched || !isBridgeAvailable()) return
     fileDropsWatched = true
     try {
-      await getCurrentWebview().onDragDropEvent(({ payload }) => {
-        if (payload.type !== 'drop') return
-        // The type says physical pixels, but wry on Linux gives GTK widget
-        // coordinates, which are CSS pixels of the page (at page zoom 1).
-        sbp('dez.editor/dropFiles', payload.paths, { x: payload.position.x, y: payload.position.y })
+      getCurrentWebview().onDragDropEvent((event) => {
+        if (event.kind !== 'drop') return
+        sbp('dez.editor/dropFiles', event.paths, { x: event.x, y: event.y })
       })
     } catch (error) {
       fileDropsWatched = false

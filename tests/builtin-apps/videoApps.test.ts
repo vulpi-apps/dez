@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import cuts from '../../src-tauri/builtin-apps/dez-cuts/main'
-import sync from '../../src-tauri/builtin-apps/dez-sync/main'
+import cuts from '../../src-vulpi/builtin-apps/dez-cuts/main'
+import sync from '../../src-vulpi/builtin-apps/dez-sync/main'
 import { clickTrack, CUT_HEIGHT, CUT_WIDTH, cutFrames, oracle } from '../dez-media/testing'
 import { input, shotFrames, testRun, type TestRun } from './testing'
 

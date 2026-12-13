@@ -1,45 +1,43 @@
 import sbp from '@sbp/sbp'
 import '@sbp/okturtles.eventqueue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MenuItemOptions, PredefinedMenuItemOptions } from '@tauri-apps/api/menu'
+import type { MenuActionEvent, MenuItem } from '@vulpi-apps/plugin-menu'
 import type { AssetExport } from '../model/chat/assetExport'
 import type { ConversationInfo } from '../model/state'
 // Side-effect import: registers the selectors under test.
 import './menu'
 
-// One item of a menu: a plain item, or a predefined one (a separator).
-type MenuEntry = Partial<MenuItemOptions & PredefinedMenuItemOptions>
-
 // The native menus that the code made, in order, with what was done to them.
 const native = vi.hoisted(() => ({
-  tauri: true,
-  menus: [] as Array<{ items: MenuEntry[], popups: number, closed: boolean }>,
+  bridge: true,
+  menus: [] as Array<{ items: MenuItem[], popups: number }>,
+  actionHandlers: [] as Array<(ev: MenuActionEvent) => void>,
 }))
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => native.tauri }))
-vi.mock('@tauri-apps/api/menu', () => {
-  class Menu {
-    private readonly record: (typeof native.menus)[number]
-
-    private constructor (items: MenuEntry[]) {
-      this.record = { items, popups: 0, closed: false }
-      native.menus.push(this.record)
-    }
-
-    static async new ({ items }: { items: MenuEntry[] }): Promise<Menu> {
-      return new Menu(items)
-    }
-
-    async popup (): Promise<void> {
-      this.record.popups++
-    }
-
-    async close (): Promise<void> {
-      this.record.closed = true
-    }
+vi.mock('@vulpi-apps/api', () => ({ isBridgeAvailable: () => native.bridge }))
+vi.mock('@vulpi-apps/window', () => ({ getCurrentWindow: () => ({ close: async () => {}, minimize: async () => {}, maximize: async () => {} }) }))
+vi.mock('@vulpi-apps/plugin-menu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@vulpi-apps/plugin-menu')>()
+  return {
+    ...actual,
+    onMenuAction: (handler: (ev: MenuActionEvent) => void) => {
+      native.actionHandlers.push(handler)
+      return () => {}
+    },
+    popupMenu: async (items: MenuItem[]): Promise<void> => {
+      native.menus.push({ items, popups: 1 })
+    },
+    setAsAppMenu: async (): Promise<void> => {},
+    setAccelerator: async (): Promise<void> => {},
   }
-  return { Menu, MenuItem: class {}, Submenu: class {} }
 })
+
+function triggerMenuItem (item: MenuItem): void {
+  if (!item.id) return
+  for (const handler of native.actionHandlers) {
+    handler({ id: item.id, label: item.label })
+  }
+}
 
 // The files that the menu items revealed, the assets that they exported,
 // and the tab menu's calls. The stubs stand for the selectors of
@@ -76,7 +74,7 @@ const IMAGE_EXPORT: AssetExport = { id: 'a', kind: 'image', source: { kind: 'fil
 
 describe('dez.controller/menu/popupAsset', () => {
   beforeEach(() => {
-    native.tauri = true
+    native.bridge = true
     native.menus.length = 0
     revealed.length = 0
     exported.length = 0
@@ -88,15 +86,15 @@ describe('dez.controller/menu/popupAsset', () => {
     expect(native.menus).toHaveLength(1)
     const [menu] = native.menus
     expect(menu.popups).toBe(1)
-    expect(menu.items.map(({ text, enabled }) => ({ text, enabled: enabled ?? true }))).toEqual([
+    expect(menu.items.map(({ label, enabled }) => ({ text: label, enabled: enabled ?? true }))).toEqual([
       { text: 'Reveal in File Manager', enabled: true },
       { text: 'Export…', enabled: true },
     ])
 
-    menu.items[0].action?.('reveal')
+    triggerMenuItem(menu.items[0])
     expect(revealed).toEqual([IMAGE])
     expect(exported).toEqual([])
-    menu.items[1].action?.('export')
+    triggerMenuItem(menu.items[1])
     expect(exported).toEqual([IMAGE_EXPORT])
   })
 
@@ -105,11 +103,11 @@ describe('dez.controller/menu/popupAsset', () => {
     await sbp('dez.controller/menu/popupAsset', { file: null, export: clip })
 
     const [menu] = native.menus
-    expect(menu.items.map(({ text, enabled }) => ({ text, enabled: enabled ?? true }))).toEqual([
+    expect(menu.items.map(({ label, enabled }) => ({ text: label, enabled: enabled ?? true }))).toEqual([
       { text: 'Reveal in File Manager', enabled: false },
       { text: 'Export…', enabled: true },
     ])
-    menu.items[1].action?.('export')
+    triggerMenuItem(menu.items[1])
     expect(exported).toEqual([clip])
   })
 
@@ -118,7 +116,7 @@ describe('dez.controller/menu/popupAsset', () => {
 
     const [menu] = native.menus
     expect(menu.popups).toBe(1)
-    expect(menu.items.map(({ text, enabled }) => ({ text, enabled }))).toEqual([
+    expect(menu.items.map(({ label, enabled }) => ({ text: label, enabled }))).toEqual([
       { text: 'Reveal in File Manager', enabled: false },
       { text: 'Export…', enabled: false },
     ])
@@ -127,22 +125,24 @@ describe('dez.controller/menu/popupAsset', () => {
   it('has no Export item for a menu with no export (an app)', async () => {
     await sbp('dez.controller/menu/popupAsset', { file: '/home/ann/.config/dez/apps/clock' })
 
-    expect(native.menus[0].items.map(({ text }) => text)).toEqual(['Reveal in File Manager'])
+    expect(native.menus[0].items.map(({ label }) => label)).toEqual(['Reveal in File Manager'])
   })
 
-  it('closes the menu of the popup before, and each item reveals the file of its own popup', async () => {
+  it('replaces the previous popup actions, and each item reveals the file of its own popup', async () => {
     await sbp('dez.controller/menu/popupAsset', { file: '/files/first.wav', export: null })
-    expect(native.menus.map(({ closed }) => closed)).toEqual([false])
+    expect(native.menus).toHaveLength(1)
 
     await sbp('dez.controller/menu/popupAsset', { file: '/files/second.webm', export: null })
-    expect(native.menus.map(({ closed }) => closed)).toEqual([true, false])
+    expect(native.menus).toHaveLength(2)
 
-    native.menus[1].items[0].action?.('reveal')
+    triggerMenuItem(native.menus[0].items[0])
+    expect(revealed).toEqual([])
+    triggerMenuItem(native.menus[1].items[0])
     expect(revealed).toEqual(['/files/second.webm'])
   })
 
   it('shows no menu outside the desktop app', async () => {
-    native.tauri = false
+    native.bridge = false
     await sbp('dez.controller/menu/popupAsset', { file: '/files/first.wav', export: null })
     expect(native.menus).toEqual([])
   })
@@ -150,14 +150,14 @@ describe('dez.controller/menu/popupAsset', () => {
 
 describe('dez.controller/menu/popupTab', () => {
   beforeEach(() => {
-    native.tauri = true
+    native.bridge = true
     native.menus.length = 0
     tabCalls.length = 0
     conversations.clear()
   })
 
   function itemTexts (): Array<{ text: string | undefined, enabled: boolean }> {
-    return native.menus[0].items.map(({ text, item, enabled }) => ({ text: item === 'Separator' ? '—' : text, enabled: enabled ?? true }))
+    return native.menus[0].items.map(({ label, kind, enabled }) => ({ text: kind === 'separator' ? '—' : label, enabled: enabled ?? true }))
   }
 
   it('reveals the file of the tab, opens its work folder, and deletes its conversation after a question', async () => {
@@ -172,9 +172,9 @@ describe('dez.controller/menu/popupTab', () => {
       { text: '—', enabled: true },
       { text: 'Delete…', enabled: true },
     ])
-    native.menus[0].items[0].action?.('reveal')
-    native.menus[0].items[1].action?.('open')
-    native.menus[0].items[3].action?.('delete')
+    triggerMenuItem(native.menus[0].items[0])
+    triggerMenuItem(native.menus[0].items[1])
+    triggerMenuItem(native.menus[0].items[3])
     expect(tabCalls).toEqual(['reveal tab-2', 'open the work folder of c-2', 'delete c-2, asking of "Trip notes"'])
   })
 
@@ -203,15 +203,17 @@ describe('dez.controller/menu/popupTab', () => {
     ])
   })
 
-  it('closes the asset menu of the popup before', async () => {
+  it('replaces the asset popup actions when a tab popup opens', async () => {
     await sbp('dez.controller/menu/popupAsset', { file: '/files/first.wav', export: null })
     await sbp('dez.controller/menu/popupTab', 'tab-1')
 
-    expect(native.menus.map(({ closed }) => closed)).toEqual([true, false])
+    expect(native.menus).toHaveLength(2)
+    triggerMenuItem(native.menus[0].items[0])
+    expect(revealed).toEqual([])
   })
 
   it('shows no menu outside the desktop app', async () => {
-    native.tauri = false
+    native.bridge = false
     await sbp('dez.controller/menu/popupTab', 'tab-1')
     expect(native.menus).toEqual([])
   })

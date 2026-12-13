@@ -1,8 +1,8 @@
 import { resolveBinary } from './app'
 
 // Resolve — and, with DEZ_E2E_BUILD=1, build — the app binary once before
-// any spec runs. A cold `tauri build --debug --no-bundle` takes many
-// minutes, far beyond the 120 s hookTimeout bounding every beforeAll, and
+// any spec runs. A cold `vulpi build --profile dev` can take a while,
+// exceeding the 120 s hookTimeout bounding every beforeAll, and
 // Vitest fails a hook that exceeds its timeout even when the work
 // succeeded (the blocked timer fires at the hook's next await, and the
 // runner also re-checks elapsed wall-clock time on resolve). globalSetup

@@ -9,9 +9,9 @@ import type { E2EBrowser } from './session'
 // stored fonts in a test HOME, and a reader of the font cards that a page
 // shows (`src/view/editor/fonts.ts`).
 
-/** The bytes of the font `file` of `src-tauri/fonts/`. */
+/** The bytes of the font `file` of `src-vulpi/fonts/`. */
 export function shippedFont (file: string): Buffer {
-  return fs.readFileSync(new URL(`../../../src-tauri/fonts/${file}`, import.meta.url))
+  return fs.readFileSync(new URL(`../../../src-vulpi/fonts/${file}`, import.meta.url))
 }
 
 /** The text of a font tag, written out here so that the specs do not take

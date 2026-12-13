@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { csvTable, jsonTable, numericColumns, parseCsv } from '../../src-tauri/libs/dez-media/table.js'
+import { csvTable, jsonTable, numericColumns, parseCsv } from '../../src-vulpi/libs/dez-media/table.js'
 
 describe('dez-media parseCsv', () => {
   it('splits records at LF, CRLF, and CR, and fields at the delimiter', () => {

@@ -89,7 +89,7 @@ import { wanimPatches } from './wanim-patches.js';
 // library, and the manifest does not pin it, so an edit of the text needs no
 // new vendor run. Another folder of src-tauri/libs/ stays as it is.
 
-const USAGE = `Vendor the libraries that Dez ships for the code of its runs into src-tauri/libs/.
+const USAGE = `Vendor the libraries that Dez ships for the code of its runs into src-vulpi/libs/.
 
 Usage:
   node scripts/update-libs.js
@@ -914,7 +914,7 @@ async function hostDeno() {
   const path = join(BINARIES_DIR, name);
   const manifest = readJson(join(BINARIES_DIR, 'manifest.json'));
   if (!(await isPinnedFile(path, manifest.files?.[name] ?? {}))) {
-    throw new Error(`src-tauri/binaries/${name} is not the file that ${MANIFEST_NAME} names: run node scripts/fetch-programs.js.`);
+    throw new Error(`src-vulpi/binaries/${name} is not the file that ${MANIFEST_NAME} names: run node scripts/fetch-programs.js.`);
   }
   checkHostProgram(path, name, manifest.deno?.version, DENO_VERSION_CALL);
   return path;
@@ -1144,8 +1144,8 @@ async function main(args) {
     renameSync(join(libs, IMPORT_MAP), join(LIBS_DIR, IMPORT_MAP));
     writeFileSync(manifestPath, manifest);
 
-    console.log(`Vendored ${LIBRARIES.length} libraries in src-tauri/libs/ (${Object.keys(files).length} files).
-Next: build and test Dez, then commit src-tauri/libs/.
+    console.log(`Vendored ${LIBRARIES.length} libraries in src-vulpi/libs/ (${Object.keys(files).length} files).
+Next: build and test Dez, then commit src-vulpi/libs/.
 Git ignores the native files: scripts/fetch-programs.js gets them from the pins of ${LIBS_MANIFEST_NAME}.`);
   } catch (error) {
     console.error(`update-libs: ${error.message}`);

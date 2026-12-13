@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import shippedImportMap from '../../../src-tauri/libs/import_map.json'
+import shippedImportMap from '../../../src-vulpi/libs/import_map.json'
 import { UI_IMPORT_MAP_TAG, UI_LIBS_ROUTE } from './appTemplates'
 
 describe('the import map of the page of a UI app', () => {
@@ -22,7 +22,7 @@ describe('the import map of the page of a UI app', () => {
     for (const [name, target] of Object.entries(imports)) {
       expect(target.startsWith(route), `${name}: ${target}`).toBe(true)
       const path = target.slice(route.length)
-      expect(existsSync(new URL(`../../../src-tauri/libs/${path}`, import.meta.url)), `${name}: ${path}`).toBe(true)
+      expect(existsSync(new URL(`../../../src-vulpi/libs/${path}`, import.meta.url)), `${name}: ${path}`).toBe(true)
     }
   })
 })

@@ -4,9 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Key } from 'webdriverio'
 import { STORED_FILE_FOLDERS } from '../../src/model/chat/unusedFiles'
 import { DEZ_DISCUSSIONS_URL } from '../../src/utils/dezLinks'
-import bundledPrograms from '../../src-tauri/binaries/manifest.json'
-import bundledFonts from '../../src-tauri/fonts/manifest.json'
-import { libraries as shippedLibraries } from '../../src-tauri/libs/manifest.json'
+import bundledPrograms from '../../src-vulpi/binaries/manifest.json'
+import bundledFonts from '../../src-vulpi/fonts/manifest.json'
+import { libraries as shippedLibraries } from '../../src-vulpi/libs/manifest.json'
 import { startApp, type RunningApp } from './harness/app'
 import { clearOpenedUrls, consoleErrors, openedUrls, pointerClick, pointerClickAt, pointerDrag, resetConsoleErrors, screenshotOnFailure, stopOpenUrl, waitFor, waitForValue } from './harness/dom'
 import { seedAppState } from './harness/fixtures'
@@ -360,7 +360,7 @@ describe('Help panel', () => {
     // The page writes its list of the built-in apps by hand: it must name
     // each app of the folder that the build ships, and no other.
     const listed = await browser.execute(() => [...document.querySelectorAll('.help-page--apps .help-builtin-name')].map((code) => code.textContent ?? ''))
-    expect(listed.sort()).toEqual(fs.readdirSync(new URL('../../src-tauri/builtin-apps/', import.meta.url)).sort())
+    expect(listed.sort()).toEqual(fs.readdirSync(new URL('../../src-vulpi/builtin-apps/', import.meta.url)).sort())
   })
 
   // Help › Dez Help calls this selector.

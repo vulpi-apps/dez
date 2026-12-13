@@ -35,8 +35,8 @@ runs:
       uses: actions/cache@v6
       with:
         path: .git/lfs/objects
-        key: git-lfs-${{ hashFiles('src/assets/sounds/**', 'src-tauri/fonts/manifest.json') }}
+        key: git-lfs-${{ hashFiles('src/assets/sounds/**', 'src-vulpi/fonts/manifest.json') }}
 
     - name: Pull Git LFS files
       shell: bash
-      run: git lfs pull --include="src/assets/sounds/*,src-tauri/fonts/*"
+      run: git lfs pull --include="src/assets/sounds/*,src-vulpi/fonts/*"

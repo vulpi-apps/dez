@@ -25,7 +25,7 @@ Usage:
 
 The script takes no argument. It downloads each font and license from its
 pinned URL, checks the fonts, and writes them and manifest.json into
-src-tauri/fonts/.`;
+src-vulpi/fonts/.`;
 
 // The commit of notofonts/notofonts.github.io that the Noto fonts come from.
 // The family repositories of Noto keep no font files in Git, and give each
@@ -374,7 +374,7 @@ async function main(args) {
     return;
   }
 
-  const fontsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri', 'fonts');
+  const fontsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-vulpi', 'fonts');
   const manifestPath = join(fontsDir, 'manifest.json');
   mkdirSync(fontsDir, { recursive: true });
   // The downloads go into a folder next to the final files (the same file
@@ -415,7 +415,7 @@ async function main(args) {
     }
     writeFileSync(manifestPath, manifest);
 
-    console.log(`Vendored ${fonts.length} fonts in src-tauri/fonts/.
+    console.log(`Vendored ${fonts.length} fonts in src-vulpi/fonts/.
 Next: build and test Dez, then commit the folder. "git lfs ls-files" must list the fonts.`);
   } catch (error) {
     console.error(`update-fonts: ${error.message}`);

@@ -1,5 +1,5 @@
 import sbp from '@sbp/sbp'
-import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { openPath, openUrl, revealItemInDir } from '@vulpi-apps/plugin-opener'
 import { appNamed } from '../model/tools/appsTool'
 import { conversationWorkFolder } from '../model/tools/conversationWork'
 import { errorText, rawErrorText } from '../utils/errorText'
