@@ -45,7 +45,7 @@ export async function openPathError (browser: E2EBrowser, target: string): Promi
       await vulpi.invoke('opener.open_path', { path: wanted })
       return null
     } catch (error) {
-      return String(error)
+      return error instanceof Error ? error.message : String(error)
     }
   }, target)
 }

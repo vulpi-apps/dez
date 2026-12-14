@@ -205,6 +205,7 @@ pub fn http_request(input HttpRequestInput) !HttpBridgeResponse {
 		method:               method
 		url:                  input.url
 		header:               header
+		user_agent:           ''
 		data:                 input.body or { '' }
 		read_timeout:         dur
 		write_timeout:        dur
@@ -252,10 +253,314 @@ mut:
 	cancel_state &ActiveStream = unsafe { nil }
 }
 
+fn (mut ctx DownloadContext) handle_chunk(chunk []u8, status_code int) ! {
+	if chunk.len == 0 {
+		return
+	}
+	if ctx.cancel_state != unsafe { nil } && ctx.cancel_state.is_cancelled() {
+		ctx.failed = 'Download cancelled.'
+		return error(ctx.failed)
+	}
+	if ctx.preview_buf.len < int(http_max_unsaved_download_bytes) {
+		rem := int(http_max_unsaved_download_bytes) - ctx.preview_buf.len
+		take := if chunk.len < rem { chunk.len } else { rem }
+		if take > 0 {
+			ctx.preview_buf << chunk[..take]
+		}
+	}
+	if status_code >= 200 && status_code < 300 {
+		if ctx.total_read + u64(chunk.len) > ctx.limit {
+			ctx.failed = 'Download exceeds maximum allowed size (${ctx.limit} bytes).'
+			return error(ctx.failed)
+		}
+	}
+	ctx.total_read += u64(chunk.len)
+	if ctx.save_to.len == 0 {
+		ctx.mem_buf << chunk
+		return
+	}
+	if status_code < 200 || status_code >= 300 {
+		return
+	}
+	$if !windows {
+		mut written := 0
+		for written < chunk.len {
+			ptr := unsafe { &u8(chunk.data) + written }
+			n := C.write(ctx.fd, voidptr(ptr), uint(chunk.len - written))
+			if n < 0 {
+				err := posix_errno()
+				if err == C.EINTR {
+					continue
+				}
+				ctx.failed = posix_err_msg('Failed to write download', err)
+				return error(ctx.failed)
+			}
+			written += int(n)
+		}
+	} $else {
+		ctx.mem_buf << chunk
+	}
+}
+
+fn cleanup_download_tmp(mut ctx DownloadContext, tmp_path string) {
+	if ctx.fd >= 0 {
+		$if !windows {
+			C.close(ctx.fd)
+			C.unlink(&char(tmp_path.str))
+		}
+		ctx.fd = -1
+	}
+}
+
+fn send_http1_request(mut conn net.Connection, cur_method http.Method, parsed urllib.URL, headers map[string]string, cur_body string) ! {
+	mut req_path := if parsed.path.len > 0 { parsed.path } else { '/' }
+	if parsed.raw_query.len > 0 {
+		req_path = '${req_path}?${parsed.raw_query}'
+	}
+	host_hdr := parsed.host
+	mut sb := strings.new_builder(1024)
+	sb.write_string('${cur_method.str()} ${req_path} HTTP/1.1\r\n')
+	mut has_host := false
+	mut has_accept_enc := false
+	mut has_conn := false
+	mut has_len := false
+	for k, v in headers {
+		if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
+			return error('Invalid characters in HTTP header.')
+		}
+		lk := k.to_lower()
+		if lk == 'host' {
+			has_host = true
+		} else if lk == 'accept-encoding' {
+			has_accept_enc = true
+		} else if lk == 'connection' {
+			has_conn = true
+		} else if lk == 'content-length' {
+			has_len = true
+		}
+		sb.write_string('${k}: ${v}\r\n')
+	}
+	if !has_host {
+		sb.write_string('Host: ${host_hdr}\r\n')
+	}
+	if !has_accept_enc {
+		sb.write_string('Accept-Encoding: identity\r\n')
+	}
+	if !has_conn {
+		sb.write_string('Connection: close\r\n')
+	}
+	if !has_len && cur_body.len > 0 {
+		sb.write_string('Content-Length: ${cur_body.len}\r\n')
+	}
+	sb.write_string('\r\n')
+	if cur_body.len > 0 {
+		sb.write_string(cur_body)
+	}
+	write_all_conn(mut conn, sb.str().bytes())!
+}
+
+fn download_fixed_body(mut conn net.Connection, mut handle ActiveStream, mut ctx DownloadContext, status_code int, initial []u8, total u64) ! {
+	mut remaining := total
+	if initial.len > 0 {
+		take := if u64(initial.len) > remaining { int(remaining) } else { initial.len }
+		if take > 0 {
+			ctx.handle_chunk(initial[..take], status_code)!
+			remaining -= u64(take)
+		}
+	}
+	mut buf := []u8{len: 16384}
+	for remaining > 0 {
+		if handle.is_cancelled() {
+			ctx.failed = 'Download cancelled.'
+			return error(ctx.failed)
+		}
+		n := conn.read(mut buf) or { return error('Download read interrupted: ${err}') }
+		if n <= 0 {
+			return error('Unexpected EOF during download.')
+		}
+		take := if u64(n) > remaining { int(remaining) } else { n }
+		ctx.handle_chunk(buf[..take], status_code)!
+		remaining -= u64(take)
+	}
+}
+
+fn download_eof_body(mut conn net.Connection, mut handle ActiveStream, mut ctx DownloadContext, status_code int, initial []u8) ! {
+	if initial.len > 0 {
+		ctx.handle_chunk(initial, status_code)!
+	}
+	mut buf := []u8{len: 16384}
+	for {
+		if handle.is_cancelled() {
+			ctx.failed = 'Download cancelled.'
+			return error(ctx.failed)
+		}
+		n := conn.read(mut buf) or {
+			if handle.is_cancelled() {
+				ctx.failed = 'Download cancelled.'
+				return error(ctx.failed)
+			}
+			break
+		}
+		if n <= 0 {
+			break
+		}
+		ctx.handle_chunk(buf[..n], status_code)!
+	}
+}
+
+fn download_chunked_body(mut conn net.Connection, mut handle ActiveStream, mut ctx DownloadContext, status_code int, initial []u8) ! {
+	mut buf := initial.clone()
+	mut tmp := []u8{len: 16384}
+	for {
+		if handle.is_cancelled() {
+			ctx.failed = 'Download cancelled.'
+			return error(ctx.failed)
+		}
+		mut crlf_idx := -1
+		for {
+			s := buf.bytestr()
+			if idx := s.index('\r\n') {
+				crlf_idx = idx
+				break
+			}
+			n := conn.read(mut tmp) or { return error('Interrupted reading chunk header: ${err}') }
+			if n <= 0 {
+				return error('Unexpected EOF in chunked download.')
+			}
+			buf << tmp[..n]
+			if buf.len > 8192 {
+				return error('Malformed chunk size line.')
+			}
+		}
+		size_line := buf[..crlf_idx].bytestr().split(';')[0].trim_space()
+		chunk_len := ('0x' + size_line).int()
+		if chunk_len < 0 {
+			return error('Invalid chunk size.')
+		}
+		buf = buf[crlf_idx + 2..].clone()
+		if chunk_len == 0 {
+			return
+		}
+		mut need := chunk_len
+		for need > 0 {
+			if buf.len > 0 {
+				take := if buf.len > need { need } else { buf.len }
+				ctx.handle_chunk(buf[..take], status_code)!
+				buf = buf[take..].clone()
+				need -= take
+				continue
+			}
+			if handle.is_cancelled() {
+				ctx.failed = 'Download cancelled.'
+				return error(ctx.failed)
+			}
+			n := conn.read(mut tmp) or { return error('Interrupted reading chunk body: ${err}') }
+			if n <= 0 {
+				return error('Unexpected EOF inside chunk.')
+			}
+			buf << tmp[..n]
+		}
+		for buf.len < 2 {
+			if handle.is_cancelled() {
+				ctx.failed = 'Download cancelled.'
+				return error(ctx.failed)
+			}
+			n := conn.read(mut tmp) or { return error('Interrupted after chunk body: ${err}') }
+			if n <= 0 {
+				return error('Unexpected EOF after chunk.')
+			}
+			buf << tmp[..n]
+		}
+		if buf[0] != `\r` || buf[1] != `\n` {
+			return error('Malformed chunk terminator.')
+		}
+		buf = buf[2..].clone()
+	}
+}
+
+fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx DownloadContext, dur time.Duration) !(HttpResponseHead, bool) {
+	mut cur_url := input.url
+	mut cur_method := parse_http_method(input.method)!
+	mut cur_body := input.body or { '' }
+
+	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
+		if handle.is_cancelled() {
+			ctx.failed = 'Download cancelled.'
+			return error(ctx.failed)
+		}
+		parsed := validate_external_url(cur_url)!
+		mut conn := dial_stream_connection(parsed, dur)!
+		handle.set_conn(conn)
+		defer {
+			conn.close() or {}
+		}
+		send_http1_request(mut conn, cur_method, parsed, input.headers, cur_body)!
+
+		mut head_buf := []u8{cap: 4096}
+		mut rbuf := []u8{len: 8192}
+		mut body_start := -1
+		for {
+			if handle.is_cancelled() {
+				ctx.failed = 'Download cancelled.'
+				return error(ctx.failed)
+			}
+			n := conn.read(mut rbuf) or { return error('Failed reading response headers: ${err}') }
+			if n <= 0 {
+				return error('Connection closed before response headers completed.')
+			}
+			head_buf << rbuf[..n]
+			if head_buf.len > http_max_header_bytes {
+				return error('Response headers exceeded maximum size.')
+			}
+			s := head_buf.bytestr()
+			if idx := s.index('\r\n\r\n') {
+				body_start = idx + 4
+				break
+			}
+		}
+
+		head_str := head_buf[..body_start - 4].bytestr()
+		head, is_chunked, content_length := parse_response_head_bytes(head_str)!
+
+		if head.status in [u16(301), u16(302), u16(303), u16(307), u16(308)] {
+			if loc := find_header_value(head.headers, 'location') {
+				if redirect_idx == http_max_redirects {
+					return error('Too many redirects.')
+				}
+				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
+				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
+				resolved := next_url.resolve_reference(parsed_loc)!
+				cur_url = resolved.str()
+				if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
+					cur_method = .get
+					cur_body = ''
+				}
+				continue
+			}
+		}
+
+		leftover := head_buf[body_start..].clone()
+		if cur_method == .head || head.status == 204 || head.status == 304 {
+			return head, true
+		}
+
+		status_i := int(head.status)
+		if is_chunked {
+			download_chunked_body(mut conn, mut handle, mut ctx, status_i, leftover)!
+		} else if content_length >= 0 {
+			download_fixed_body(mut conn, mut handle, mut ctx, status_i, leftover, u64(content_length))!
+		} else {
+			download_eof_body(mut conn, mut handle, mut ctx, status_i, leftover)!
+		}
+		return head, true
+	}
+	return error('Too many redirects.')
+}
+
 pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 	_ := validate_external_url(input.url)!
-	method := parse_http_method(input.method)!
-	header := build_request_headers(input.headers)!
+	_ := parse_http_method(input.method)!
+	_ := build_request_headers(input.headers)!
 	timeout_ms := clamp_timeout_ms(input.timeout, http_default_stream_timeout_ms)
 	dur := time.Duration(timeout_ms) * time.millisecond
 
@@ -323,69 +628,10 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		}
 	}
 
-	mut req := http.Request{
-		method:             method
-		url:                input.url
-		header:             header
-		data:               input.body or { '' }
-		read_timeout:       dur
-		write_timeout:      dur
-		stop_copying_limit: 0
-		user_ptr:           voidptr(ctx)
-		on_progress_body:   fn (request &http.Request, chunk []u8, _ u64, _ u64, status_code int) ! {
-			mut c := unsafe { &DownloadContext(request.user_ptr) }
-			if c.cancel_state != unsafe { nil } && c.cancel_state.is_cancelled() {
-				c.failed = 'Download cancelled.'
-				return error(c.failed)
-			}
-			if c.preview_buf.len < int(http_max_unsaved_download_bytes) {
-				rem := int(http_max_unsaved_download_bytes) - c.preview_buf.len
-				take := if chunk.len < rem { chunk.len } else { rem }
-				if take > 0 {
-					c.preview_buf << chunk[..take]
-				}
-			}
-			if status_code >= 200 && status_code < 300 {
-				if c.total_read + u64(chunk.len) > c.limit {
-					c.failed = 'Download exceeds maximum allowed size (${c.limit} bytes).'
-					return error(c.failed)
-				}
-			}
-			c.total_read += u64(chunk.len)
-			if c.save_to.len == 0 {
-				c.mem_buf << chunk
-				return
-			}
-			if status_code < 200 || status_code >= 300 {
-				return
-			}
-			$if !windows {
-				mut written := 0
-				for written < chunk.len {
-					ptr := unsafe { &u8(chunk.data) + written }
-					n := C.write(c.fd, voidptr(ptr), uint(chunk.len - written))
-					if n < 0 {
-						err := posix_errno()
-						if err == C.EINTR {
-							continue
-						}
-						c.failed = posix_err_msg('Failed to write download', err)
-						return error(c.failed)
-					}
-					written += int(n)
-				}
-			} $else {
-				c.mem_buf << chunk
-			}
-		}
-	}
-
-	resp := req.do() or {
-		if ctx.fd >= 0 {
-			$if !windows {
-				C.close(ctx.fd)
-				C.unlink(&char(tmp_path.str))
-			}
+	head, _ := execute_download(input, mut cancel_handle, mut ctx, dur) or {
+		cleanup_download_tmp(mut ctx, tmp_path)
+		if cancel_handle.is_cancelled() {
+			return error('Download cancelled.')
 		}
 		if ctx.failed.len > 0 {
 			return error(ctx.failed)
@@ -393,29 +639,22 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		return error(format_http_error('Download failed', input.url, err))
 	}
 
-	hdr_pairs := response_headers_pairs(resp.header)
-
 	if !input.save {
 		return HttpDownloadResult{
-			status:      u16(resp.status_code)
-			status_text: resp.status_msg
-			headers:     hdr_pairs
+			status:      head.status
+			status_text: head.status_text
+			headers:     head.headers
 			saved:       false
 			body:        ctx.mem_buf
 		}
 	}
 
-	if !download_rule_accepts(resp.status_code, hdr_pairs, input.content_types) {
-		if ctx.fd >= 0 {
-			$if !windows {
-				C.close(ctx.fd)
-				C.unlink(&char(tmp_path.str))
-			}
-		}
+	if !download_rule_accepts(int(head.status), head.headers, input.content_types) {
+		cleanup_download_tmp(mut ctx, tmp_path)
 		return HttpDownloadResult{
-			status:      u16(resp.status_code)
-			status_text: resp.status_msg
-			headers:     hdr_pairs
+			status:      head.status
+			status_text: head.status_text
+			headers:     head.headers
 			saved:       false
 			body:        ctx.preview_buf
 		}
@@ -429,6 +668,7 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 			finalize_err = posix_err_msg('Failed to flush download', posix_errno())
 		}
 		C.close(ctx.fd)
+		ctx.fd = -1
 		if finalize_err.len > 0 {
 			C.unlink(&char(tmp_path.str))
 			return error(finalize_err)
@@ -442,9 +682,9 @@ pub fn download_app_file(input HttpDownloadInput) !HttpDownloadResult {
 		write_private_file(target_path, ctx.mem_buf)!
 	}
 	return HttpDownloadResult{
-		status:      u16(resp.status_code)
-		status_text: resp.status_msg
-		headers:     hdr_pairs
+		status:      head.status
+		status_text: head.status_text
+		headers:     head.headers
 		saved:       true
 		body:        []u8{}
 	}

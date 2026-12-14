@@ -290,7 +290,7 @@ pub fn prepare_work_folder(run_id string, folder ?string) !string {
 	clean_id := sanitize_id(run_id)!
 	cache_base := cache_dir()!
 	rel_folder := if f := folder {
-		parts := split_relative_path(f)!
+		parts := split_relative_path(f) or { return error('Invalid work folder path: ${f}') }
 		if has_link_below(cache_base, parts)! {
 			return error('Symlinks are not allowed in work folder.')
 		}
@@ -371,9 +371,9 @@ pub fn check_ffmpeg_args(args []string) ! {
 		}
 		lower := arg.to_lower()
 		for blocked in ['http://', 'https://', 'ftp://', 'tcp://', 'udp://', 'rtmp://', 'rtsp://',
-			'tls://', 'crypto:', 'concatf:', 'async:', 'pipe:'] {
-			if lower.starts_with(blocked) || lower.contains('://') && blocked.ends_with('://')
-				&& lower.contains(blocked) {
+			'tls://', 'crypto:', 'concatf:', 'async:'] {
+			if lower.starts_with(blocked) || (lower.contains('://') && blocked.ends_with('://')
+				&& lower.contains(blocked)) {
 				return error('Network and external protocols are disabled in ${blocked}.')
 			}
 		}
@@ -500,9 +500,33 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 	}
 	_ := sanitize_id(run.run_id)!
 	if run.program !in bundled_tools_list {
-		return error('Unsupported bundled tool: ${run.program}')
+		return error('Not a bundled tool: ${run.program}')
 	}
 	exe := resolve_tool_path_with_system_fallback(run.program, allow_system)!
+	if f := run.work_folder {
+		parts := split_relative_path(f) or { return error('Invalid work folder path: ${f}') }
+		if run.program == 'dez-deno' && (parts.len != 2 || parts[0] != 'work') {
+			return error('The work folder of this program must be a folder of work/, and not ${f}')
+		}
+	}
+	if run.program == 'dez-ffmpeg' || run.program == 'dez-ffprobe' {
+		if run.app_folder != none || run.built_in_app != none || run.conversation_folder != none
+			|| run.native_canvas {
+			return error('A run of ${run.program} cannot have an app, a conversation folder, or a native library.')
+		}
+		check_ffmpeg_args(run.args)!
+	} else if run.program == 'dez-deno' {
+		check_deno_user_args(run.args)!
+		if run.args.len != 1 {
+			return error('A run of dez-deno takes one argument, the name of a script file.')
+		}
+		_ := split_relative_path(run.args[0])!
+	}
+	if tz := run.time_zone {
+		if tz.len > 0 && !is_valid_time_zone(tz) {
+			return error('Invalid time zone: ${tz}')
+		}
+	}
 	work_dir := prepare_work_folder(run.run_id, run.work_folder)!
 
 	for inp in run.inputs {
@@ -647,6 +671,8 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 		deno_dir := os.join_path(work_dir, 'deno-dir')
 		make_private_folder(deno_dir) or {}
 		env['DENO_DIR'] = deno_dir
+		env['DENO_NO_UPDATE_CHECK'] = '1'
+		env['NO_COLOR'] = '1'
 	}
 
 	if tz := run.time_zone {
@@ -846,7 +872,11 @@ fn (mut b ToolStreamBridge) handle_event(ev sidecar.SidecarStreamEvent) {
 			emit_chunked_text('stdout', rem_out, b.emit)
 			emit_chunked_text('stderr', rem_err, b.emit)
 			if !already {
-				b.emit(tool_event_end('exited', ev.exit_code))
+				if ev.signal > 0 {
+					b.emit(tool_event_end('exited', none))
+				} else {
+					b.emit(tool_event_end('exited', ev.exit_code))
+				}
 			}
 		}
 		.error {
@@ -910,6 +940,14 @@ pub fn run_bundled_tool_with_opts(run ToolRun, allow_system bool, emit ToolEmitF
 	prep := prepare_tool_run(run, allow_system) or {
 		emit(tool_event_output('stderr', err.msg()))
 		emit(tool_event_end('exited', 1))
+		return
+	}
+	run_prepared_tool(run, prep, emit)
+}
+
+pub fn run_prepared_tool(run ToolRun, prep PreparedToolRun, emit ToolEmitFn) {
+	if was_recently_cancelled(run.run_id) {
+		emit(tool_event_end('cancelled', none))
 		return
 	}
 

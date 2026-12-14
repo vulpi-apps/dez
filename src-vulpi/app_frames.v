@@ -141,6 +141,44 @@ fn resolve_app_file_path(app string, rel string) !string {
 	return error('App file not found.')
 }
 
+pub fn dez_app_content_type(file_path string) string {
+	ext := os.file_ext(file_path).trim_left('.').to_lower()
+	return match ext {
+		'html', 'htm' { 'text/html; charset=utf-8' }
+		'js', 'mjs' { 'text/javascript; charset=utf-8' }
+		'css' { 'text/css; charset=utf-8' }
+		'json', 'map' { 'application/json' }
+		'txt', 'md' { 'text/plain; charset=utf-8' }
+		'csv' { 'text/csv; charset=utf-8' }
+		'xml' { 'application/xml' }
+		'wasm' { 'application/wasm' }
+		'svg' { 'image/svg+xml' }
+		'png' { 'image/png' }
+		'jpg', 'jpeg' { 'image/jpeg' }
+		'gif' { 'image/gif' }
+		'webp' { 'image/webp' }
+		'avif' { 'image/avif' }
+		'bmp' { 'image/bmp' }
+		'ico' { 'image/x-icon' }
+		'woff2' { 'font/woff2' }
+		'woff' { 'font/woff' }
+		'ttf' { 'font/ttf' }
+		'otf' { 'font/otf' }
+		'mp3' { 'audio/mpeg' }
+		'wav' { 'audio/wav' }
+		'ogg', 'oga', 'opus' { 'audio/ogg' }
+		'm4a' { 'audio/mp4' }
+		'aac' { 'audio/aac' }
+		'flac' { 'audio/flac' }
+		'weba' { 'audio/webm' }
+		'mp4', 'm4v' { 'video/mp4' }
+		'webm' { 'video/webm' }
+		'ogv' { 'video/ogg' }
+		'mov' { 'video/quicktime' }
+		else { 'application/octet-stream' }
+	}
+}
+
 pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolResponse {
 	method := if req.method.len == 0 { 'GET' } else { req.method.to_upper() }
 	if method != 'GET' && method != 'HEAD' {
@@ -175,7 +213,7 @@ pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolRespo
 		if !st.exists || !st.is_reg {
 			return locked_error_response(404, 'Not Found', 'Library asset not found.')
 		}
-		mime := webview.mime_type_for_path(lib_file)
+		mime := dez_app_content_type(lib_file)
 		return webview.stream_protocol_file_with_method(lib_file, mime, method, range_hdr,
 			headers) or {
 			return locked_error_response(500, 'Internal Server Error', err.msg())
@@ -192,7 +230,7 @@ pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolRespo
 		}
 		return locked_error_response(404, 'Not Found', 'App resource not found.')
 	}
-	mime := webview.mime_type_for_path(file_path)
+	mime := dez_app_content_type(file_path)
 	return webview.stream_protocol_file_with_method(file_path, mime, method, range_hdr,
 		headers) or { return locked_error_response(500, 'Internal Server Error', err.msg()) }
 }
@@ -244,7 +282,7 @@ pub fn handle_asset_request(req webview.ProtocolRequest) !webview.ProtocolRespon
 		return locked_error_response(404, 'Not Found', 'Asset file not found.')
 	}
 	range_hdr := request_range_header(req)
-	mime := webview.mime_type_for_path(file_path)
+	mime := dez_app_content_type(file_path)
 	extra := {
 		'Access-Control-Allow-Origin': '*'
 		'X-Content-Type-Options':      'nosniff'

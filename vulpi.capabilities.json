@@ -148,7 +148,7 @@
       "allow_remote": false,
       "allow_insecure_http": false,
       "navigation_allowlist": [],
-      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' vulpi: dezapp: asset: data: blob: http: https: ws: wss:; script-src 'self' 'unsafe-inline' 'unsafe-eval' vulpi: dezapp: asset: data: blob: http: https:; style-src 'self' 'unsafe-inline' vulpi: dezapp: asset: data: blob: http: https:; img-src 'self' data: blob: vulpi: dezapp: asset: http: https:; media-src 'self' data: blob: vulpi: dezapp: asset: http: https:; font-src 'self' data: blob: vulpi: dezapp: asset: http: https:; connect-src 'self' data: blob: vulpi: dezapp: asset: http: https: ws: wss:; worker-src 'self' data: blob: vulpi:; frame-src 'self' dezapp: asset: data: blob: http: https:; object-src 'self' data: blob: vulpi: dezapp: asset: http: https:; base-uri 'self' vulpi:; frame-ancestors 'none'"
+      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' vulpi: dezapp: asset: data: blob: http: https: ws: wss:; script-src 'self' 'unsafe-inline' 'unsafe-eval' vulpi: dezapp: asset: data: blob: http: https:; style-src 'self' 'unsafe-inline' vulpi: dezapp: asset: data: blob: http: https:; img-src 'self' data: blob: vulpi: dezapp: asset: http: https:; media-src 'self' data: blob: vulpi: dezapp: asset: http: https:; font-src 'self' data: blob: vulpi: dezapp: asset: http: https:; connect-src 'self' data: blob: vulpi: dezapp: asset: http: https: ws: wss:; worker-src 'self' data: blob: vulpi:; frame-src 'self' dezapp: asset: data: blob: http: https:; object-src 'self' data: blob: vulpi: dezapp: asset: http: https:; frame-ancestors 'none'"
     }
   }
 }

@@ -64,10 +64,19 @@ fn test_program_rules_and_confinement_policy() {
 	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\nexit 0\n')!
 	_ = create_fake_tool(res, 'dez-deno', '#!/bin/sh\nexit 0\n')!
 
-	// Reject dangerous ffmpeg URL/script flags
+	// Reject dangerous ffmpeg URL/script flags while permitting pipe:
 	mut bad_ff := false
 	check_ffmpeg_args(['-i', 'https://evil.com/x.mp4']) or { bad_ff = true }
 	assert bad_ff
+	check_ffmpeg_args(['-i', 'pipe:0', '-f', 'wav', 'pipe:1'])!
+
+	mut bad_tool_msg := ''
+	prepare_tool_run(ToolRun{
+		run_id:  'bad-tool-1'
+		program: 'sh'
+		args:    ['-c', 'echo hi']
+	}, false) or { bad_tool_msg = err.msg() }
+	assert bad_tool_msg == 'Not a bundled tool: sh'
 
 	mut bad_deno := false
 	check_deno_user_args(['--allow-net', 'main.ts']) or { bad_deno = true }
@@ -162,9 +171,9 @@ fn test_kept_cancels_ring_and_live_execution() {
 	evs := cap.events.clone()
 	cap.mu.unlock()
 	joined := evs.join('\n')
-	assert joined.contains('out-line')
-	assert joined.contains('err-line')
-	assert joined.contains('"kind":"exited","code":0')
+	assert joined.contains('out-line'), 'expected out-line in ${evs}'
+	assert joined.contains('err-line'), 'expected err-line in ${evs}'
+	assert joined.contains('"kind":"exited","code":0'), 'expected exit 0 in ${evs}'
 
 	// Test KEPT_CANCELS ring limit of 16
 	for i := 0; i < kept_cancels + 4; i++ {

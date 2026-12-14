@@ -96,7 +96,8 @@ describe('Settings › Apps', () => {
     try {
       await seedAppState(app.home)
       appsDir = appFilePath(app.home, 'apps')
-      builtInDir = path.join(path.dirname(app.binary), 'builtin-apps')
+      const bundledDir = path.join(path.dirname(app.binary), 'builtin-apps')
+      builtInDir = fs.existsSync(bundledDir) ? bundledDir : path.resolve(process.cwd(), 'src-vulpi/builtin-apps')
       await seedApp(appsDir, NOTES, { 'index.html': NOTES_PAGE })
       await seedApp(appsDir, SUM, { 'main.ts': SUM_CODE })
       // An app whose manifest is gone, and one whose manifest is no JSON.

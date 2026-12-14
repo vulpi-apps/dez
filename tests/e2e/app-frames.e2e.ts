@@ -695,6 +695,6 @@ describe('app frames audit', () => {
       page: `${location.protocol}//${location.host}${location.pathname}`,
       tabBar: document.querySelector('header.tab-bar') !== null,
       frames: document.querySelectorAll('iframe').length,
-    }))).toEqual({ page: 'vulpi://app/', tabBar: true, frames: 0 })
+    }))).toEqual({ page: 'vulpi://app/index.html', tabBar: true, frames: 0 })
   })
 })

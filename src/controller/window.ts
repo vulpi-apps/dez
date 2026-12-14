@@ -105,11 +105,16 @@ export default sbp('sbp/selectors/register', {
       const monitors = rawMonitors.map(toMonitorArea)
       const primary = rawPrimary ? toMonitorArea(rawPrimary) : null
       // On Linux the frame is known only after the window is first shown;
-      // until then the outer size can even be less than the inner size.
-      const frame = {
-        width: Math.max(0, outer.width - inner.width) / scale,
-        height: Math.max(0, outer.height - inner.height) / scale,
-      }
+      // until then GTK reports an unallocated 1x1 viewport while outer holds
+      // the default window size. Guard against that unallocated read so it
+      // never inflates the frame and shrinks the window to WINDOW_MIN_SIZE.
+      const unallocated = inner.width <= 1 || inner.height <= 1
+      const frame = unallocated || outer.width < inner.width || outer.height < inner.height
+        ? { width: 0, height: 0 }
+        : {
+            width: (outer.width - inner.width) / scale,
+            height: (outer.height - inner.height) / scale,
+          }
       // The saved position is in logical points on macOS and in physical px
       // on the other platforms: each is the one space that the window system
       // uses for all screens. On macOS, `setPosition` converts physical px
@@ -121,7 +126,12 @@ export default sbp('sbp/selectors/register', {
       const placement = fitWindowGeometry(
         saved
           ? { width: saved.width, height: saved.height, position: positionOf(saved), maximized: saved.maximized }
-          : { width: inner.width / scale, height: inner.height / scale, position: null, maximized: false },
+          : {
+              width: unallocated ? 900 : inner.width / scale,
+              height: unallocated ? 700 : inner.height / scale,
+              position: null,
+              maximized: false,
+            },
         {
           monitors: isMacPlatform ? monitors.map(workAreaInPoints) : monitors,
           primary: isMacPlatform && primary ? workAreaInPoints(primary) : primary,

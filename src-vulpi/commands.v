@@ -599,8 +599,17 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			native_canvas:       get_bool_opt(m, false, 'nativeCanvas', 'native_canvas')
 			time_zone:           get_str_opt(m, 'timeZone', 'time_zone')
 		}
-		spawn fn [mut bp, run, channel_id] () {
-			run_bundled_tool(run, fn [mut bp, channel_id] (ev_json string) {
+		if was_recently_cancelled(run.run_id) {
+			spawn fn [mut bp, channel_id] () {
+				bp.emit_channel_data(0, channel_id, tool_event_end('cancelled', none)) or {}
+				bp.emit_channel_end(0, channel_id, '{}') or {}
+			}()
+			return 'null'
+		}
+		allow_system := os.getenv('VULPI_ALLOW_SYSTEM_TOOLS') == '1'
+		prep := prepare_tool_run(run, allow_system)!
+		spawn fn [mut bp, run, prep, channel_id] () {
+			run_prepared_tool(run, prep, fn [mut bp, channel_id] (ev_json string) {
 				bp.emit_channel_data(0, channel_id, ev_json) or {}
 			})
 			bp.emit_channel_end(0, channel_id, '{}') or {}

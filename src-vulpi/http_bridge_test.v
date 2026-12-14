@@ -3,6 +3,7 @@ module main
 import net
 import os
 import sync
+import time
 
 fn setup_test_http_env(tag string) string {
 	tmp := os.join_path(os.temp_dir(), 'dez_http_test_${tag}_${os.getpid()}')
@@ -179,4 +180,54 @@ fn test_download_app_file_rules() {
 		save: true
 	}) or { res_fail = true }
 	assert res_fail
+}
+
+fn test_download_no_default_user_agent_and_immediate_cancel() {
+	tmp := setup_test_http_env('dlcancel')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/slow.mp4'
+
+	spawn fn (mut l net.TcpListener) {
+		mut conn := l.accept() or { return }
+		defer { conn.close() or {} }
+		mut buf := []u8{len: 4096}
+		n := conn.read(mut buf) or { return }
+		req_str := buf[..n].bytestr().to_lower()
+		assert !req_str.contains('user-agent:')
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial') or {}
+		// Hold socket open until client cancels and closes it.
+		for {
+			mut tmp_buf := []u8{len: 64}
+			rn := conn.read(mut tmp_buf) or { break }
+			if rn <= 0 {
+				break
+			}
+		}
+	}(mut listener)
+
+	spawn fn () {
+		for i := 0; i < 100; i++ {
+			if cancel_http_stream('dl-cancel-1') {
+				return
+			}
+			time.sleep(10 * time.millisecond)
+		}
+	}()
+
+	mut cancelled := false
+	download_app_file(HttpDownloadInput{
+		request_id: 'dl-cancel-1'
+		url:        url
+		root:       'cache'
+		path:       'media/part.mp4'
+		save:       true
+		timeout:    5000
+	}) or {
+		cancelled = err.msg().contains('cancelled')
+	}
+	assert cancelled
 }

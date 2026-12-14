@@ -293,7 +293,7 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 	mut proto_reg := webview.default_protocol_registry()
 	_ = register_dez_schemes(mut proto_reg)!
 
-	_ = backend.create_window('Dez', 1200, 820)!
+	_ = backend.create_window('Dez', 900, 700)!
 	proto_reg.mark_scheme_ready('dezapp')
 
 	$if macos {
@@ -315,7 +315,11 @@ fn main() {
 		exit(1)
 	}
 	backend.run() or {
+		backend.run_cleanup_hooks()
+		stop_all_runs()
 		eprintln('dez: runtime error: ${err}')
 		exit(1)
 	}
+	backend.run_cleanup_hooks()
+	stop_all_runs()
 }
