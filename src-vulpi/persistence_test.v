@@ -13,7 +13,9 @@ fn setup_test_persistence_env(tag string) string {
 	os.mkdir_all(cache) or {}
 	os.mkdir_all(res) or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	os.setenv('XDG_CACHE_HOME', cache, true)
+	os.setenv('LOCALAPPDATA', cache, true)
 	set_resource_dir(res)
 	return tmp
 }
@@ -233,4 +235,39 @@ fn test_move_list_tree_and_export() {
 	// delete_app_file with folder=true removes recursively
 	delete_app_file(.app, 'apps/a/sub', true)!
 	assert list_file_tree(.app, 'apps/a/sub', 10)!.kind == 'missing'
+}
+
+fn test_posix_stat_lstat_cross_platform() {
+	tmp := setup_test_persistence_env('stat')
+	defer { cleanup_test_persistence_env(tmp) }
+
+	missing := os.join_path(tmp, 'does_not_exist.txt')
+	st_miss := posix_lstat(missing)!
+	assert !st_miss.exists
+	st_miss2 := posix_stat(missing)!
+	assert !st_miss2.exists
+
+	dir_path := os.join_path(tmp, 'subdir_café')
+	os.mkdir_all(dir_path)!
+	st_dir := posix_lstat(dir_path)!
+	assert st_dir.exists
+	assert st_dir.is_dir
+	assert !st_dir.is_reg
+	assert !st_dir.is_lnk
+
+	file_path := os.join_path(dir_path, '日本語_notes.txt')
+	payload := 'cross-platform-metadata-payload'
+	os.write_file(file_path, payload)!
+	st_file := posix_lstat(file_path)!
+	assert st_file.exists
+	assert st_file.is_reg
+	assert !st_file.is_dir
+	assert !st_file.is_lnk
+	assert st_file.size == u64(payload.len)
+	assert st_file.mtime > 0
+
+	st_file2 := posix_stat(file_path)!
+	assert st_file2.exists
+	assert st_file2.is_reg
+	assert st_file2.size == u64(payload.len)
 }

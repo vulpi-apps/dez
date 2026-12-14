@@ -20,7 +20,9 @@ fn setup_test_tools_env(tag string) string {
 	os.write_file(os.join_path(res, 'libs', 'import_map.json'), '{"imports":{}}') or {}
 	os.write_file(os.join_path(res, 'builtin-apps', 'dez-cuts', 'main.ts'), 'console.log("ok")') or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	os.setenv('XDG_CACHE_HOME', cache, true)
+	os.setenv('LOCALAPPDATA', cache, true)
 	set_resource_dir(res)
 	return tmp
 }
@@ -31,7 +33,8 @@ fn cleanup_test_tools_env(tmp string) {
 }
 
 fn create_fake_tool(res_dir string, name string, script string) !string {
-	p := os.join_path(res_dir, 'binaries', name)
+	ext := $if windows { '.exe' } $else { '' }
+	p := os.join_path(res_dir, 'binaries', '${name}${ext}')
 	$if macos {
 		// macOS Seatbelt allows executing the target binary itself, not a #!/bin/sh interpreter
 		// that resolves to /bin/bash, so compile a tiny native Mach-O binary for test execution.

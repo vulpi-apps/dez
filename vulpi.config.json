@@ -1,6 +1,6 @@
 {
   "$schema": "https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json",
-  "app_id": "com.dez.app",
+  "app_id": "com.taoeffect.dez",
   "name": "dez",
   "version": "0.61.0",
   "description": "Dez — AI-powered workspace and media studio",
@@ -30,18 +30,30 @@
     ]
   },
   "bundle": {
-    "bundle_id": "com.dez.app",
+    "bundle_id": "com.taoeffect.dez",
     "icon": "src-vulpi/icons/icon.png",
     "icns": "src-vulpi/icons/icon.icns",
     "ico": "src-vulpi/icons/icon.ico",
     "category": "AudioVideo",
     "license": "GPL-3.0-or-later",
+    "codesign_identity": "-",
     "entitlements": "src-vulpi/Entitlements.plist",
+    "assets_car": "src-vulpi/icons/Assets.car",
+    "bundle_media_framework": true,
     "external_bins": [
       "src-vulpi/binaries/dez-ffmpeg",
       "src-vulpi/binaries/dez-ffprobe",
       "src-vulpi/binaries/dez-deno"
     ],
     "dmg_background": "src-vulpi/dmg/background.svg"
+  },
+  "resources": {
+    "src-vulpi/fonts": "fonts",
+    "src-vulpi/libs": "libs",
+    "src-vulpi/builtin-apps": "builtin-apps",
+    "src-vulpi/binaries/NOTICE.md": "ffmpeg/NOTICE.md",
+    "src-vulpi/binaries/LICENSES.txt": "ffmpeg/LICENSES.txt",
+    "src-vulpi/binaries/deno/NOTICE.md": "deno/NOTICE.md",
+    "src-vulpi/binaries/deno/LICENSES.txt": "deno/LICENSES.txt"
   }
 }

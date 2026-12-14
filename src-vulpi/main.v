@@ -245,7 +245,7 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 		allow_remote_navigation:    false
 		allow_insecure_http:        launch_url.starts_with('http://localhost') || launch_url.starts_with('http://127.0.0.1')
 		user_data_folder:           app_dir
-		app_id:                     'com.dez.app'
+		app_id:                     'com.taoeffect.dez'
 		app_name:                   'Dez'
 		assets:                     assets
 		min_width:                  600
@@ -276,7 +276,7 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 	c_dir_str := cache_dir() or { '' }
 	h_dir_str := home_dir() or { '' }
 	ads.set_root_config(fs.RootConfig{
-		app_id:         'com.dez.app'
+		app_id:         'com.taoeffect.dez'
 		app_dir:        app_dir
 		app_data_dir:   app_dir
 		app_config_dir: app_dir

@@ -14,6 +14,7 @@ fn setup_test_frames_env(tag string) string {
 	os.write_file(os.join_path(res, 'builtin-apps', 'dez-cuts', 'index.html'), '<h1>Cuts</h1>') or {}
 	os.write_file(os.join_path(res, 'libs', 'chart', 'mod.js'), 'export const v = 1;') or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	set_resource_dir(res)
 	return tmp
 }
@@ -127,8 +128,10 @@ fn test_scheme_gate_csp_and_routes() {
 	// asset://localhost/<path> supports HEAD & 206 Range
 	media := os.join_path(tmp, 'clip.bin')
 	os.write_file(media, '0123456789ABCDEF')!
+	media_uri_path := if media.starts_with('/') { media } else { '/${media.replace('\\', '/')}' }
+	asset_uri := 'asset://localhost${media_uri_path}'
 	asset_head := reg.resolve_request(webview.ProtocolRequest{
-		uri:    'asset://localhost${media}'
+		uri:    asset_uri
 		method: 'HEAD'
 	})!
 	assert asset_head.status == 200
@@ -136,7 +139,7 @@ fn test_scheme_gate_csp_and_routes() {
 	assert asset_head.headers['Content-Length'] or { '' } == '16'
 
 	asset_slice := reg.resolve_request(webview.ProtocolRequest{
-		uri:    'asset://localhost${media}'
+		uri:    asset_uri
 		method: 'GET'
 		range:  'bytes=4-7'
 	})!

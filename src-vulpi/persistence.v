@@ -262,36 +262,28 @@ pub fn allows_folder_change(root FileRoot, parts []string) bool {
 }
 
 pub fn has_link_below(base string, parts []string) !bool {
-	$if windows {
-		mut cur := base
-		for part in parts {
-			cur = os.join_path(cur, part)
-			if os.is_link(cur) {
-				return true
-			}
-			if !os.exists(cur) {
-				return false
-			}
+	mut cur := base
+	for part in parts {
+		cur = os.join_path(cur, part)
+		st := posix_lstat(cur)!
+		if !st.exists {
+			return false
 		}
-		return false
-	} $else {
-		mut cur := base
-		for part in parts {
-			cur = os.join_path(cur, part)
-			st := posix_lstat(cur)!
-			if !st.exists {
-				return false
-			}
-			if st.is_lnk {
-				return true
-			}
+		if st.is_lnk {
+			return true
 		}
-		return false
 	}
+	return false
 }
 
 pub fn has_link_below_path(base string, target string) !bool {
-	trimmed := if target.starts_with(base) { target[base.len..] } else { target }
+	norm_base := base.replace('\\', '/')
+	norm_target := target.replace('\\', '/')
+	trimmed := if norm_target.starts_with(norm_base) {
+		norm_target[norm_base.len..]
+	} else {
+		norm_target
+	}
 	rel := trimmed.trim_left('/')
 	if rel.len == 0 {
 		return false
@@ -376,22 +368,22 @@ pub:
 pub fn write_private_file(target string, data []u8) ! {
 	parent := os.dir(target)
 	make_private_folder(parent)!
+	st := posix_lstat(target)!
+	if st.exists && st.is_lnk {
+		return error('Symlink targets are not allowed.')
+	}
 	$if windows {
 		tmp := os.join_path(parent, next_temp_suffix())
 		os.write_file_array(tmp, data) or {
 			os.rm(tmp) or {}
 			return err
 		}
-		os.mv(tmp, target) or {
+		win32_replace_file(tmp, target) or {
 			os.rm(tmp) or {}
 			return err
 		}
 		return
 	} $else {
-		st := posix_lstat(target)!
-		if st.exists && st.is_lnk {
-			return error('Symlink targets are not allowed.')
-		}
 		tmp := os.join_path(parent, next_temp_suffix())
 		flags := C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW
 		fd := C.open(&char(tmp.str), flags, 0o600)
@@ -438,14 +430,17 @@ pub fn write_private_file(target string, data []u8) ! {
 
 pub fn read_plain_file_bytes(path string, max_bytes u64, follow_link bool) ![]u8 {
 	$if windows {
-		if !follow_link && os.is_link(path) {
+		st := if follow_link { posix_stat(path)! } else { posix_lstat(path)! }
+		if !st.exists {
+			return error('File not found.')
+		}
+		if !follow_link && st.is_lnk {
 			return error('Symlinks are not allowed.')
 		}
-		if !os.is_file(path) {
-			return error('File not found or not a regular file.')
+		if !st.is_reg {
+			return error('Target is not a regular file.')
 		}
-		sz := os.file_size(path)
-		if sz > max_bytes {
+		if st.size > max_bytes {
 			return error('File exceeds maximum allowed size.')
 		}
 		return os.read_bytes(path)
@@ -841,7 +836,9 @@ pub fn move_app_file(from_root FileRoot, from_rel string, to_root FileRoot, to_r
 			|| !allows_folder_change(to_root, to_parts) {
 			return error('Cannot move folder outside program-owned folders.')
 		}
-		if to_full == from_full || to_full.starts_with('${from_full}/') {
+		norm_from := from_full.replace('\\', '/')
+		norm_to := to_full.replace('\\', '/')
+		if norm_to == norm_from || norm_to.starts_with('${norm_from}/') {
 			return error('Cannot move a folder into itself.')
 		}
 		dst_st := posix_lstat(to_full)!
@@ -878,7 +875,7 @@ pub fn move_app_file(from_root FileRoot, from_rel string, to_root FileRoot, to_r
 	}
 	make_private_folder(os.dir(to_full))!
 	$if windows {
-		os.mv(from_full, to_full)!
+		win32_replace_file(from_full, to_full)!
 	} $else {
 		if C.rename(&char(from_full.str), &char(to_full.str)) != 0 {
 			err := posix_errno()
@@ -1073,7 +1070,7 @@ fn write_exported_user_file(dest_path string, data []u8) ! {
 			os.rm(part) or {}
 			return err
 		}
-		os.mv(part, dest_path) or {
+		win32_replace_file(part, dest_path) or {
 			os.rm(part) or {}
 			return err
 		}
