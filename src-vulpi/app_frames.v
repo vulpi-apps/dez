@@ -243,7 +243,7 @@ pub fn parse_asset_uri(raw_uri string) !string {
 	if decoded.contains('\0') {
 		return error('Invalid NUL byte in asset path.')
 	}
-	for seg in decoded.split('/') {
+	for seg in decoded.replace('\\', '/').split('/') {
 		if seg == '..' {
 			return error('Path traversal is not allowed in asset URI.')
 		}

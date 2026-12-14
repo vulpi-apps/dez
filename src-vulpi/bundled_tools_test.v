@@ -129,13 +129,18 @@ fn test_program_rules_and_confinement_policy() {
 	assert prep.policy.strict_seccomp
 	assert prep.policy.isolate_process_group
 	assert !prep.policy.allow_network
+	assert prep.policy.write_paths.len == 0
 	assert prep.policy.owned_write_paths == [prep.work_dir,
 		os.join_path(app_data_dir()!, 'work', 'conv_abc')]
 	assert prep.policy.append_create_paths.len == 1
 	assert prep.policy.append_create_paths[0] == os.join_path(app_data_dir()!, 'work', 'conv_abc')
+	allow_write_arg := prep.args.filter(it.starts_with('--allow-write='))
+	assert allow_write_arg.len == 1
+	assert allow_write_arg[0].contains(os.join_path(app_data_dir()!, 'work', 'conv_abc'))
 
 	// Staged { name, source } input supports external user symlinks, rejects link_roots symlinks
 	$if !windows {
+		_ = create_fake_tool(res, 'dez-ffprobe', '#!/bin/sh\nexit 0\n')!
 		ext_real := os.join_path(tmp, 'ext_real.txt')
 		ext_link := os.join_path(tmp, 'ext_link.txt')
 		os.write_file(ext_real, 'staged-from-link')!
@@ -150,8 +155,26 @@ fn test_program_rules_and_confinement_policy() {
 			}]
 		}, false)!
 		assert os.read_file(os.join_path(prep_in.work_dir, 'sub', 'in.txt'))! == 'staged-from-link'
-		assert prep_in.policy.append_create_paths.len == 1
-		assert prep_in.policy.append_create_paths[0] == os.join_path(app_data_dir()!, 'assets')
+		assets_dir := os.join_path(app_data_dir()!, 'assets')
+		assert prep_in.policy.write_paths.len == 0
+		assert prep_in.work_dir in prep_in.policy.owned_write_paths
+		if c_dir := cache_dir() {
+			assert c_dir in prep_in.policy.owned_write_paths
+			assert c_dir !in prep_in.policy.write_paths
+		}
+		assert prep_in.policy.append_create_paths == [assets_dir]
+		assert assets_dir !in prep_in.policy.write_paths
+		assert assets_dir !in prep_in.policy.owned_write_paths
+
+		prep_probe := prepare_tool_run(ToolRun{
+			run_id:  'run-ffprobe-in'
+			program: 'dez-ffprobe'
+			args:    ['-version']
+		}, false)!
+		assert prep_probe.policy.write_paths.len == 0
+		assert prep_probe.policy.append_create_paths == [assets_dir]
+		assert assets_dir !in prep_probe.policy.write_paths
+		assert assets_dir !in prep_probe.policy.owned_write_paths
 	}
 }
 
