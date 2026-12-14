@@ -36,10 +36,10 @@ function parseCommandResult<T> (raw: unknown): T {
   }
 }
 
-function serializeHttpBody (body?: NativeHttpBody): string | undefined {
+function serializeHttpBody (body?: NativeHttpBody): NativeHttpBody | undefined {
   if (body === undefined) return undefined
   if (typeof body === 'string') return body
-  return atob(body.base64)
+  return { base64: body.base64 }
 }
 
 function normalizeHttpHeaders (rawHeaders: unknown): NativeHttpHeaders {
@@ -441,7 +441,7 @@ export default sbp('sbp/selectors/register', {
 
   // Returns the chosen path, or null when the user cancels.
   async 'dez.native/showSaveDialog' (options: SaveDialogOptions): Promise<string | null> {
-    const result = await save(options)
+    const result = await save({ ...options, grant: true })
     return result.cancelled || !result.path ? null : result.path
   },
 

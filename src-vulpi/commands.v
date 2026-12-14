@@ -6,7 +6,6 @@ import net.http
 import os
 import sync
 import time
-import vulpi.capabilities
 import vulpi.ipc
 import vulpi.runtime
 import vulpi.webview
@@ -40,6 +39,23 @@ fn decode_json_map(payload string) !map[string]json2.Any {
 	}
 	doc := json2.decode[json2.Any](trimmed) or { return error('Invalid JSON IPC payload.') }
 	return doc.as_map()
+}
+
+pub fn decode_http_body_opt(m map[string]json2.Any) ?string {
+	if body_node := m['body'] {
+		match body_node {
+			json2.Null {}
+			map[string]json2.Any {
+				if b64 := body_node['base64'] {
+					return base64.decode(b64.str()).bytestr()
+				}
+			}
+			else {
+				return body_node.str()
+			}
+		}
+	}
+	return none
 }
 
 fn get_str_opt(m map[string]json2.Any, keys ...string) ?string {
@@ -274,25 +290,11 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	// --- HTTP Bridge (4 commands) ---
 	b.register_command('http_request', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		mut body_opt := ?string(none)
-		if body_node := m['body'] {
-			match body_node {
-				json2.Null {}
-				map[string]json2.Any {
-					if b64 := body_node['base64'] {
-						body_opt = base64.decode(b64.str()).bytestr()
-					}
-				}
-				else {
-					body_opt = body_node.str()
-				}
-			}
-		}
 		inp := HttpRequestInput{
 			url:       get_req_str(m, 'url')!
 			method:    get_str_opt(m, 'method') or { 'GET' }
 			headers:   get_str_map(m, 'headers')
-			body:      body_opt
+			body:      decode_http_body_opt(m)
 			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
 			max_bytes: get_u64_opt(m, 'maxBytes', 'max_bytes')
 		}
@@ -309,7 +311,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			url:       get_req_str(m, 'url')!
 			method:    get_str_opt(m, 'method') or { 'GET' }
 			headers:   get_str_map(m, 'headers')
-			body:      get_str_opt(m, 'body')
+			body:      decode_http_body_opt(m)
 			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
 		}
 		spawn fn [mut bp, inp, channel_id] () {
@@ -334,7 +336,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			url:           get_req_str(m, 'url')!
 			method:        get_str_opt(m, 'method') or { 'GET' }
 			headers:       get_str_map(m, 'headers')
-			body:          get_str_opt(m, 'body')
+			body:          decode_http_body_opt(m)
 			root:          get_str_opt(m, 'root')
 			path:          get_str_opt(m, 'path')
 			save:          get_bool_opt(m, true, 'save')
@@ -497,12 +499,9 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		m := decode_json_map(msg.payload)!
 		dest := get_req_str(m, 'target', 'destPath', 'dest_path', 'destination')!
 		mut grants := bp.grants()
-		_ = grants.grant(capabilities.GrantRequest{
-			path:       dest
-			mode:       .write
-			persistent: false
-			webview_id: 'main'
-		}) or { capabilities.DynamicGrant{} }
+		if !os.is_abs_path(dest) || !grants.check(dest, .write, 'main') {
+			return error('Dez can export only to a file that the user picked in the save dialog')
+		}
 		if src := get_str_opt(m, 'source') {
 			export_file(src, dest)!
 		} else {

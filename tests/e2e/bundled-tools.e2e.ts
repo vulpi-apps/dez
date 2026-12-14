@@ -78,7 +78,7 @@ async function startRun (browser: E2EBrowser, runId: string, run: BundledToolRun
     }).then((end) => {
       record.end = end as BundledToolEnd
     }, (error: unknown) => {
-      record.refusal = String(error)
+      record.refusal = error instanceof Error ? error.message : String(error)
     })
   }, runId, run)
 }

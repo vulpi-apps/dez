@@ -5,6 +5,7 @@ import os
 import vulpi.webview
 
 pub const locked_policy = "default-src 'none'; sandbox"
+pub const no_such_app_file_msg = 'No such file in this app.'
 pub const dez_rule_list = '[{"trigger":{"url-filter":"^https?:","load-context":["child-frame"]},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?:","load-context":["child-frame"]},"action":{"type":"block"}}]'
 
 pub fn embedded_app_client_js() []u8 {
@@ -31,17 +32,22 @@ fn app_response_headers(app string) map[string]string {
 }
 
 fn locked_error_response(status int, reason string, msg string) webview.ProtocolResponse {
+	mut headers := {
+		'Content-Type':                'text/plain; charset=utf-8'
+		'Content-Security-Policy':     locked_policy
+		'X-Content-Type-Options':      'nosniff'
+		'Access-Control-Allow-Origin': '*'
+		'Cache-Control':               'no-store'
+	}
+	if status == 405 {
+		headers['Allow'] = 'GET'
+	}
 	return webview.ProtocolResponse{
 		status:    status
 		reason:    reason
 		mime_type: 'text/plain; charset=utf-8'
 		body:      msg.bytes()
-		headers:   {
-			'Content-Security-Policy':     locked_policy
-			'X-Content-Type-Options':      'nosniff'
-			'Access-Control-Allow-Origin': '*'
-			'Cache-Control':               'no-store'
-		}
+		headers:   headers
 	}
 }
 
@@ -75,7 +81,7 @@ pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
 	host := parsed.hostname().to_lower()
 	is_dezapp := (scheme == 'dezapp' && host == 'localhost')
 		|| (scheme == 'http' && host == 'dezapp.localhost')
-	if !is_dezapp {
+	if !is_dezapp || parsed.port().len > 0 {
 		return error('Unsupported dezapp origin.')
 	}
 	raw_path := urllib.path_unescape(parsed.path) or { return error('Invalid URI path encoding.') }
@@ -83,19 +89,14 @@ pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
 	if trimmed.len == 0 {
 		return error('Missing app name in dezapp URI.')
 	}
-	slash_idx := trimmed.index('/') or {
-		if !is_app_file_segment(trimmed) {
-			return error('Invalid app name.')
-		}
-		return trimmed, 'index.html'
-	}
+	slash_idx := trimmed.index('/') or { return error('Missing app file path.') }
 	app := trimmed[..slash_idx]
 	if !is_app_file_segment(app) {
 		return error('Invalid app name.')
 	}
-	mut rel := trimmed[slash_idx + 1..]
+	rel := trimmed[slash_idx + 1..]
 	if rel.len == 0 || rel.ends_with('/') {
-		rel = '${rel}index.html'
+		return error('Invalid app file path.')
 	}
 	return app, rel
 }
@@ -181,11 +182,11 @@ pub fn dez_app_content_type(file_path string) string {
 
 pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolResponse {
 	method := if req.method.len == 0 { 'GET' } else { req.method.to_upper() }
-	if method != 'GET' && method != 'HEAD' {
-		return locked_error_response(405, 'Method Not Allowed', 'Method not allowed.')
+	if method != 'GET' {
+		return locked_error_response(405, 'Method Not Allowed', 'The files of an app can only be read.')
 	}
 	app, rel := parse_dezapp_uri(req.uri) or {
-		return locked_error_response(400, 'Bad Request', err.msg())
+		return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 	}
 	headers := app_response_headers(app)
 	range_hdr := request_range_header(req)
@@ -198,41 +199,35 @@ pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolRespo
 	if rel.starts_with('~libs/') {
 		subpath := rel['~libs/'.len..]
 		parts := split_relative_path(subpath) or {
-			return locked_error_response(400, 'Bad Request', 'Invalid library path.')
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
 		res_base := resource_dir() or {
-			return locked_error_response(500, 'Internal Server Error', 'Resource folder unavailable.')
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
-		mut lib_file := os.join_path(res_base, 'libs')
+		libs_root := os.join_path(res_base, 'libs')
+		mut lib_file := libs_root
 		for p in parts {
 			lib_file = os.join_path(lib_file, p)
 		}
-		st := posix_stat(lib_file) or {
-			return locked_error_response(500, 'Internal Server Error', err.msg())
+		st := posix_lstat(lib_file) or {
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
-		if !st.exists || !st.is_reg {
-			return locked_error_response(404, 'Not Found', 'Library asset not found.')
+		if !st.exists || !st.is_reg || st.is_lnk {
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
 		mime := dez_app_content_type(lib_file)
 		return webview.stream_protocol_file_with_method(lib_file, mime, method, range_hdr,
 			headers) or {
-			return locked_error_response(500, 'Internal Server Error', err.msg())
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
 	}
 
 	file_path := resolve_app_file_path(app, rel) or {
-		msg := err.msg()
-		if msg.contains('Symlink') {
-			return locked_error_response(403, 'Forbidden', msg)
-		}
-		if msg.contains('Invalid') {
-			return locked_error_response(400, 'Bad Request', msg)
-		}
-		return locked_error_response(404, 'Not Found', 'App resource not found.')
+		return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 	}
 	mime := dez_app_content_type(file_path)
 	return webview.stream_protocol_file_with_method(file_path, mime, method, range_hdr,
-		headers) or { return locked_error_response(500, 'Internal Server Error', err.msg()) }
+		headers) or { return locked_error_response(404, 'Not Found', no_such_app_file_msg) }
 }
 
 pub fn parse_asset_uri(raw_uri string) !string {

@@ -50,6 +50,9 @@ pub fn tool_event_end(kind string, code ?int) string {
 	if c := code {
 		return '{"kind":"end","data":{"kind":${json_quote(kind)},"code":${c}}}'
 	}
+	if kind == 'exited' {
+		return '{"kind":"end","data":{"kind":"exited","code":null}}'
+	}
 	return '{"kind":"end","data":{"kind":${json_quote(kind)}}}'
 }
 

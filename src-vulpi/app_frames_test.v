@@ -24,9 +24,19 @@ fn cleanup_test_frames_env(tmp string) {
 }
 
 fn test_parse_dezapp_uri_and_navigation() {
-	app1, rel1 := parse_dezapp_uri('dezapp://localhost/dez-cuts/')!
+	app1, rel1 := parse_dezapp_uri('dezapp://localhost/dez-cuts/index.html')!
 	assert app1 == 'dez-cuts'
 	assert rel1 == 'index.html'
+
+	if _, _ := parse_dezapp_uri('dezapp://localhost/dez-cuts/') {
+		assert false, 'directory slash route must be refused'
+	}
+	if _, _ := parse_dezapp_uri('dezapp://localhost/dez-cuts') {
+		assert false, 'bare app route must be refused'
+	}
+	if _, _ := parse_dezapp_uri('dezapp://localhost:80/dez-cuts/index.html') {
+		assert false, 'port route must be refused'
+	}
 
 	app2, rel2 := parse_dezapp_uri('dezapp://localhost/dez-cuts/~dez.js')!
 	assert app2 == 'dez-cuts'
@@ -79,14 +89,30 @@ fn test_scheme_gate_csp_and_routes() {
 	assert lib_resp.file_path.ends_with('mod.js')
 
 	// Built-in app file serves index.html
-	app_resp := reg.resolve_uri('dezapp://localhost/dez-cuts/')!
+	app_resp := reg.resolve_uri('dezapp://localhost/dez-cuts/index.html')!
 	assert app_resp.status == 200
 	assert app_resp.file_path.ends_with('index.html')
 
-	// Missing file returns 404 with locked sandbox CSP
+	// Directory, bare app, missing file, and non-GET all match locked refusal contract
+	dir_resp := reg.resolve_uri('dezapp://localhost/dez-cuts/')!
+	assert dir_resp.status == 404
+	assert dir_resp.headers['Content-Type'] or { '' } == 'text/plain; charset=utf-8'
+	assert dir_resp.body.bytestr() == no_such_app_file_msg
+
 	missing := reg.resolve_uri('dezapp://localhost/dez-cuts/missing.js')!
 	assert missing.status == 404
+	assert missing.headers['Content-Type'] or { '' } == 'text/plain; charset=utf-8'
 	assert missing.headers['Content-Security-Policy'] or { '' } == locked_policy
+	assert missing.body.bytestr() == no_such_app_file_msg
+
+	post_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:    'dezapp://localhost/dez-cuts/index.html'
+		method: 'POST'
+	})!
+	assert post_resp.status == 405
+	assert post_resp.headers['Content-Type'] or { '' } == 'text/plain; charset=utf-8'
+	assert post_resp.headers['Allow'] or { '' } == 'GET'
+	assert post_resp.body.bytestr() == 'The files of an app can only be read.'
 
 	// Range 206 on ~dez.js
 	ranged := reg.resolve_request(webview.ProtocolRequest{

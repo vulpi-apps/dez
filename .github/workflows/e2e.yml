@@ -103,7 +103,9 @@ jobs:
             gstreamer1.0-plugins-good
 
       - name: Build debug app
-        run: npx vulpi build --profile dev
+        run: |
+          npx vulpi build --profile dev
+          node scripts/stage-vulpi-debug.js target/debug
 
       - name: Run E2E tests under Xvfb
         run: xvfb-run -a npm run test:e2e -- --shard=${{ matrix.shard }}/6

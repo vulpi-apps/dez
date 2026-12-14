@@ -2,6 +2,7 @@ module main
 
 import os
 import sync
+import time
 import vulpi.plugins.confinement
 
 fn setup_test_tools_env(tag string) string {
@@ -225,4 +226,36 @@ fn test_system_ffmpeg_ffprobe_and_confinement_filters() {
 		resolved := resolve_tool_path_with_system_fallback('dez-ffmpeg', true)!
 		assert resolved == ffmpeg_bin
 	}
+}
+
+fn test_tool_event_end_formats_and_stop_all_runs() {
+	assert tool_event_end('exited', 0) == '{"kind":"end","data":{"kind":"exited","code":0}}'
+	assert tool_event_end('exited', none) == '{"kind":"end","data":{"kind":"exited","code":null}}'
+	assert tool_event_end('cancelled', none) == '{"kind":"end","data":{"kind":"cancelled"}}'
+	assert tool_event_end('timedOut', none) == '{"kind":"end","data":{"kind":"timedOut"}}'
+
+	$if windows {
+		return
+	}
+	tmp := setup_test_tools_env('stopall')
+	defer { cleanup_test_tools_env(tmp) }
+	res := os.join_path(tmp, 'res')
+	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\nsleep 30\n')!
+
+	done := chan bool{cap: 1}
+	spawn fn [done] () {
+		run_bundled_tool_with_opts(ToolRun{
+			run_id:           'stop-all-run-1'
+			program:          'dez-ffmpeg'
+			args:             ['-version']
+			timeout_ms:       30_000
+			max_output_bytes: 65536
+		}, false, fn (_ev string) {})
+		done <- true
+	}()
+
+	time.sleep(250 * time.millisecond)
+	stop_all_runs()
+	finished := <-done
+	assert finished
 }

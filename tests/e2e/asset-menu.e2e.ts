@@ -317,7 +317,7 @@ describe('asset menu', () => {
           await sbp('dez.native/exportFile', source, to)
           return null
         } catch (err) {
-          return String(err)
+          return err instanceof Error ? err.message : String(err)
         }
       }, stored, target)
       expect(error, target).toBe('Dez can export only to a file that the user picked in the save dialog')
