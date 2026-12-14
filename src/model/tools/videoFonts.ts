@@ -1,4 +1,4 @@
-import fontsManifest from '../../../src-tauri/fonts/manifest.json'
+import fontsManifest from '../../../src-vulpi/fonts/manifest.json'
 import { FONT_FILE_ENDINGS_TEXT, fontExtension, isFontFileName } from '../chat/fontTags'
 import { IMAGE_ID_SOURCE } from '../chat/images'
 import type { ConversationAssets } from '../streams/mediaRequest'
@@ -12,7 +12,7 @@ import { ToolError, type ToolArguments } from './types'
 // The fonts of the text that an ffmpeg run of the `video` tool draws
 // (videoTool.ts). The ffmpeg that Dez ships has no fontconfig, so a run
 // sees no font of the system: only the fonts that Dez ships
-// (src-tauri/fonts/, a resource of the bundle), the fonts that the user
+// (src-vulpi/fonts/, a resource of the bundle), the fonts that the user
 // added to the conversation (font assets with an id, model/chat/fontTags.ts),
 // and the font files of `/work`: a file that the code of a run wrote, or
 // the copy of a font that the user added when a font was a data file (an
@@ -25,7 +25,7 @@ import { ToolError, type ToolArguments } from './types'
 // font, and libass (the `subtitles` and `ass` filters) draws no text, with
 // no error, when its folder has no font of the style's family.
 
-/** A font that Dez ships, from src-tauri/fonts/manifest.json. */
+/** A font that Dez ships, from src-vulpi/fonts/manifest.json. */
 export interface ShippedFont {
   /** The name of its file, in the fonts folder of the bundle and of a run. */
   file: string

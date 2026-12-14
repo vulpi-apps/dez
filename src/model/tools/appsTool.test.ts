@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import shippedImportMap from '../../../src-tauri/libs/import_map.json'
+import shippedImportMap from '../../../src-vulpi/libs/import_map.json'
 import { MANIFEST_MAX_BYTES, parseAppManifest } from './appManifest'
 import { invokeCall } from './appInvoke'
 import { grepCall } from './appsGrep'
@@ -325,7 +325,7 @@ describe('SHIPPED_LIBRARIES', () => {
   it('names libraries that the import map has, each with a SKILL.md that Dez ships', () => {
     for (const { name } of SHIPPED_LIBRARIES) {
       expect(Object.keys(shippedImportMap.imports), name).toContain(name)
-      expect(existsSync(new URL(`../../../src-tauri/libs/${name}/${LIBRARY_SKILL_FILE}`, import.meta.url)), name).toBe(true)
+      expect(existsSync(new URL(`../../../src-vulpi/libs/${name}/${LIBRARY_SKILL_FILE}`, import.meta.url)), name).toBe(true)
     }
   })
 })

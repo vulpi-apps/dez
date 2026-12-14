@@ -5,6 +5,7 @@ import os
 import vulpi.webview
 
 pub const locked_policy = "default-src 'none'; sandbox"
+pub const no_such_app_file_msg = 'No such file in this app.'
 pub const dez_rule_list = '[{"trigger":{"url-filter":"^https?:","load-context":["child-frame"]},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?:","load-context":["child-frame"]},"action":{"type":"block"}}]'
 
 pub fn embedded_app_client_js() []u8 {
@@ -17,12 +18,7 @@ pub fn app_policy(app string) string {
 	} $else {
 		'dezapp://localhost/${app}/'
 	}
-	asset_origin := $if windows {
-		'http://asset.localhost/'
-	} $else {
-		'asset://localhost/'
-	}
-	return "default-src 'none'; script-src 'self' 'unsafe-inline' blob: ${origin}; style-src 'self' 'unsafe-inline' ${origin}; img-src 'self' data: blob: ${origin} ${asset_origin}; media-src 'self' data: blob: ${origin} ${asset_origin}; font-src 'self' data: ${origin}; connect-src 'self' blob: ${origin} ${asset_origin}; worker-src 'self' blob: ${origin}; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+	return "default-src 'none'; sandbox allow-scripts; script-src ${origin} blob: data: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src ${origin} blob: data: 'unsafe-inline'; img-src ${origin} blob: data:; font-src ${origin} blob: data:; media-src ${origin} blob: data:; connect-src ${origin} blob: data:; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'"
 }
 
 fn app_response_headers(app string) map[string]string {
@@ -36,17 +32,22 @@ fn app_response_headers(app string) map[string]string {
 }
 
 fn locked_error_response(status int, reason string, msg string) webview.ProtocolResponse {
+	mut headers := {
+		'Content-Type':                'text/plain; charset=utf-8'
+		'Content-Security-Policy':     locked_policy
+		'X-Content-Type-Options':      'nosniff'
+		'Access-Control-Allow-Origin': '*'
+		'Cache-Control':               'no-store'
+	}
+	if status == 405 {
+		headers['Allow'] = 'GET'
+	}
 	return webview.ProtocolResponse{
 		status:    status
 		reason:    reason
 		mime_type: 'text/plain; charset=utf-8'
 		body:      msg.bytes()
-		headers:   {
-			'Content-Security-Policy':     locked_policy
-			'X-Content-Type-Options':      'nosniff'
-			'Access-Control-Allow-Origin': '*'
-			'Cache-Control':               'no-store'
-		}
+		headers:   headers
 	}
 }
 
@@ -80,7 +81,7 @@ pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
 	host := parsed.hostname().to_lower()
 	is_dezapp := (scheme == 'dezapp' && host == 'localhost')
 		|| (scheme == 'http' && host == 'dezapp.localhost')
-	if !is_dezapp {
+	if !is_dezapp || parsed.port().len > 0 {
 		return error('Unsupported dezapp origin.')
 	}
 	raw_path := urllib.path_unescape(parsed.path) or { return error('Invalid URI path encoding.') }
@@ -88,19 +89,14 @@ pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
 	if trimmed.len == 0 {
 		return error('Missing app name in dezapp URI.')
 	}
-	slash_idx := trimmed.index('/') or {
-		if !is_app_file_segment(trimmed) {
-			return error('Invalid app name.')
-		}
-		return trimmed, 'index.html'
-	}
+	slash_idx := trimmed.index('/') or { return error('Missing app file path.') }
 	app := trimmed[..slash_idx]
 	if !is_app_file_segment(app) {
 		return error('Invalid app name.')
 	}
-	mut rel := trimmed[slash_idx + 1..]
+	rel := trimmed[slash_idx + 1..]
 	if rel.len == 0 || rel.ends_with('/') {
-		rel = '${rel}index.html'
+		return error('Invalid app file path.')
 	}
 	return app, rel
 }
@@ -146,13 +142,51 @@ fn resolve_app_file_path(app string, rel string) !string {
 	return error('App file not found.')
 }
 
+pub fn dez_app_content_type(file_path string) string {
+	ext := os.file_ext(file_path).trim_left('.').to_lower()
+	return match ext {
+		'html', 'htm' { 'text/html; charset=utf-8' }
+		'js', 'mjs' { 'text/javascript; charset=utf-8' }
+		'css' { 'text/css; charset=utf-8' }
+		'json', 'map' { 'application/json' }
+		'txt', 'md' { 'text/plain; charset=utf-8' }
+		'csv' { 'text/csv; charset=utf-8' }
+		'xml' { 'application/xml' }
+		'wasm' { 'application/wasm' }
+		'svg' { 'image/svg+xml' }
+		'png' { 'image/png' }
+		'jpg', 'jpeg' { 'image/jpeg' }
+		'gif' { 'image/gif' }
+		'webp' { 'image/webp' }
+		'avif' { 'image/avif' }
+		'bmp' { 'image/bmp' }
+		'ico' { 'image/x-icon' }
+		'woff2' { 'font/woff2' }
+		'woff' { 'font/woff' }
+		'ttf' { 'font/ttf' }
+		'otf' { 'font/otf' }
+		'mp3' { 'audio/mpeg' }
+		'wav' { 'audio/wav' }
+		'ogg', 'oga', 'opus' { 'audio/ogg' }
+		'm4a' { 'audio/mp4' }
+		'aac' { 'audio/aac' }
+		'flac' { 'audio/flac' }
+		'weba' { 'audio/webm' }
+		'mp4', 'm4v' { 'video/mp4' }
+		'webm' { 'video/webm' }
+		'ogv' { 'video/ogg' }
+		'mov' { 'video/quicktime' }
+		else { 'application/octet-stream' }
+	}
+}
+
 pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolResponse {
 	method := if req.method.len == 0 { 'GET' } else { req.method.to_upper() }
-	if method != 'GET' && method != 'HEAD' {
-		return locked_error_response(405, 'Method Not Allowed', 'Method not allowed.')
+	if method != 'GET' {
+		return locked_error_response(405, 'Method Not Allowed', 'The files of an app can only be read.')
 	}
 	app, rel := parse_dezapp_uri(req.uri) or {
-		return locked_error_response(400, 'Bad Request', err.msg())
+		return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 	}
 	headers := app_response_headers(app)
 	range_hdr := request_range_header(req)
@@ -165,41 +199,35 @@ pub fn handle_dezapp_request(req webview.ProtocolRequest) !webview.ProtocolRespo
 	if rel.starts_with('~libs/') {
 		subpath := rel['~libs/'.len..]
 		parts := split_relative_path(subpath) or {
-			return locked_error_response(400, 'Bad Request', 'Invalid library path.')
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
 		res_base := resource_dir() or {
-			return locked_error_response(500, 'Internal Server Error', 'Resource folder unavailable.')
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
-		mut lib_file := os.join_path(res_base, 'libs')
+		libs_root := os.join_path(res_base, 'libs')
+		mut lib_file := libs_root
 		for p in parts {
 			lib_file = os.join_path(lib_file, p)
 		}
-		st := posix_stat(lib_file) or {
-			return locked_error_response(500, 'Internal Server Error', err.msg())
+		st := posix_lstat(lib_file) or {
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
-		if !st.exists || !st.is_reg {
-			return locked_error_response(404, 'Not Found', 'Library asset not found.')
+		if !st.exists || !st.is_reg || st.is_lnk {
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
-		mime := webview.mime_type_for_path(lib_file)
+		mime := dez_app_content_type(lib_file)
 		return webview.stream_protocol_file_with_method(lib_file, mime, method, range_hdr,
 			headers) or {
-			return locked_error_response(500, 'Internal Server Error', err.msg())
+			return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 		}
 	}
 
 	file_path := resolve_app_file_path(app, rel) or {
-		msg := err.msg()
-		if msg.contains('Symlink') {
-			return locked_error_response(403, 'Forbidden', msg)
-		}
-		if msg.contains('Invalid') {
-			return locked_error_response(400, 'Bad Request', msg)
-		}
-		return locked_error_response(404, 'Not Found', 'App resource not found.')
+		return locked_error_response(404, 'Not Found', no_such_app_file_msg)
 	}
-	mime := webview.mime_type_for_path(file_path)
+	mime := dez_app_content_type(file_path)
 	return webview.stream_protocol_file_with_method(file_path, mime, method, range_hdr,
-		headers) or { return locked_error_response(500, 'Internal Server Error', err.msg()) }
+		headers) or { return locked_error_response(404, 'Not Found', no_such_app_file_msg) }
 }
 
 pub fn parse_asset_uri(raw_uri string) !string {
@@ -249,7 +277,7 @@ pub fn handle_asset_request(req webview.ProtocolRequest) !webview.ProtocolRespon
 		return locked_error_response(404, 'Not Found', 'Asset file not found.')
 	}
 	range_hdr := request_range_header(req)
-	mime := webview.mime_type_for_path(file_path)
+	mime := dez_app_content_type(file_path)
 	extra := {
 		'Access-Control-Allow-Origin': '*'
 		'X-Content-Type-Options':      'nosniff'

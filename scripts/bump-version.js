@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const USAGE = `Bump the app version across npm, Tauri, and Cargo files, or check it.
+const USAGE = `Bump the app version across npm, Vulpi, and V files, or check it.
 
 Usage:
   npm run bump-version -- <version>
@@ -47,16 +47,17 @@ function textVersion(pattern) {
   };
 }
 
-// Every file that holds the app version, by repo-relative path. Tauri names
-// the bundles (the macOS DMG too) with the tauri.conf.json version, and the
-// About dialog and the update check use the package.json version
-// (__APP_VERSION__), so a release tag must match all of them.
+// Every file that holds the app version, by repo-relative path. Vulpi names
+// the bundles with the vulpi.config.json version, and the About dialog and
+// the update check use the package.json version (__APP_VERSION__), so a
+// release tag must match all of them.
 export const VERSION_FILES = {
   'package.json': jsonVersions(data => [data]),
   'package-lock.json': jsonVersions(data => [data, data.packages?.['']].filter(Boolean)),
-  'src-tauri/tauri.conf.json': jsonVersions(data => [data]),
-  'src-tauri/Cargo.toml': textVersion(/(^\[package\][\s\S]*?^version = ")([^"]+)(")/m),
-  'src-tauri/Cargo.lock': textVersion(/(^\[\[package\]\]\nname = "dez"\nversion = ")([^"]+)(")/m)
+  'vulpi.config.json': jsonVersions(data => [data]),
+  'vulpi.capabilities.json': jsonVersions(data => [data]),
+  'v.mod': textVersion(/(version:\s*')([^']+)(')/m),
+  'src-vulpi/commands.v': textVersion(/(pub const dez_app_version = ')([^']+)(')/m)
 };
 
 // The files that hold a version other than `version`, each with the

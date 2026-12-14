@@ -1,5 +1,5 @@
-import shippedImportMap from '../../../src-tauri/libs/import_map.json'
-import { libraries as shippedLibraries } from '../../../src-tauri/libs/manifest.json'
+import shippedImportMap from '../../../src-vulpi/libs/import_map.json'
+import { libraries as shippedLibraries } from '../../../src-vulpi/libs/manifest.json'
 import { APP_INVOKE_HANDLER, APP_READ_ASSET, APP_SAVE_ASSET } from './appBridge'
 import { appManifestText, MANIFEST_FILE, type AppManifest } from './appManifest'
 
@@ -17,7 +17,7 @@ import { appManifestText, MANIFEST_FILE, type AppManifest } from './appManifest'
 // The page of a UI app loads its script and its style from files of their
 // own, so that a model reads and edits each on its own. Before its own
 // script it loads `~dez.js`: Dez's client script, which is no file of the
-// app (src-tauri/src/app_client.js). Without it, Escape in the app does
+// app (src-vulpi/app_client.js). Without it, Escape in the app does
 // not give the keyboard back to Dez, a context click in the app shows the
 // menu of the webview, and the page has no `dez` object: no run of the
 // app (`apps invoke`), no read and no save of an asset. The script of the
@@ -62,7 +62,7 @@ export const UI_OWN_SCRIPT_TAG = '<script src="main.js" crossorigin></script>'
 export const UI_MAIN_MODULE_TAG = '<script type="module" src="main.js"></script>'
 
 /** The route of the libraries that Dez ships, in the folder of each app
- *  (`LIBS_ROUTE` in src-tauri/src/app_frames.rs): the page
+ *  (`LIBS_ROUTE` in src-vulpi/app_frames.v): the page
  *  `dezapp://localhost/<name>/index.html` gets the file `<path>` of the
  *  shipped libs folder at `~libs/<path>`. */
 export const UI_LIBS_ROUTE = '~libs'
@@ -74,7 +74,7 @@ export const UI_LIBS_ROUTE = '~libs'
 const DENO_ONLY_IMPORTS: readonly string[] = ['dez-media/canvas', 'dez-media/frames', 'dez-media/scene']
 
 // The import map of the page of a UI app: the names of the import map of
-// the runs of Deno (src-tauri/libs/import_map.json, whose entries are
+// the runs of Deno (src-vulpi/libs/import_map.json, whose entries are
 // `./<folder>/<path>` of the libs folder), at the route of the libraries.
 // A library with a native file (skia-canvas), or one that imports modules
 // of Node (`denoOnly` in its manifest facts: Wanim), runs only in Deno, so

@@ -9,11 +9,16 @@ import './notifications'
 
 // The Dez window as the alert rule sees it. Set by each test.
 const appWindow = vi.hoisted(() => ({ isFocused: async (): Promise<boolean> => true }))
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => appWindow }))
-// The real Channel registers its callback with the Tauri webview.
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('@vulpi-apps/window', () => ({ getCurrentWindow: () => appWindow }))
+// The real Channel registers its callback with the Vulpi webview.
+vi.mock('@vulpi-apps/api', () => ({
   Channel: class {
+    id: string
     onmessage: (message: null) => void = () => {}
+    constructor (id: string) {
+      this.id = id
+    }
+    close (): void {}
   },
 }))
 

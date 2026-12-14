@@ -62,3 +62,14 @@ fn test_command_surface_and_drag_drop_os() {
 		assert !dez_window_drag_drop_enabled()
 	}
 }
+
+fn test_decode_http_body_binary_base64() {
+	raw := [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xE4, 0xFF]
+	b64 := base64.encode(raw)
+	m := json2.decode[json2.Any]('{"body":{"base64":"${b64}"}}')!.as_map()
+	decoded := decode_http_body_opt(m) or {
+		assert false, 'expected decoded binary body'
+		return
+	}
+	assert decoded.bytes() == raw
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { titleMotion } from '../../src-tauri/libs/dez-media/motion.js'
+import { titleMotion } from '../../src-vulpi/libs/dez-media/motion.js'
 
 // The motion of a title: the times of the reference card (24 frames a
 // second: a slam of 6 frames, a flash of 4, a glint of 18 that starts 4

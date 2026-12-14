@@ -2,7 +2,9 @@ module main
 
 import os
 import sync
+import time
 import vulpi.plugins.confinement
+import vulpi.plugins.sidecar
 
 fn setup_test_tools_env(tag string) string {
 	tmp := os.join_path(os.temp_dir(), 'dez_tools_test_${tag}_${os.getpid()}')
@@ -30,6 +32,26 @@ fn cleanup_test_tools_env(tmp string) {
 
 fn create_fake_tool(res_dir string, name string, script string) !string {
 	p := os.join_path(res_dir, 'binaries', name)
+	$if macos {
+		// macOS Seatbelt allows executing the target binary itself, not a #!/bin/sh interpreter
+		// that resolves to /bin/bash, so compile a tiny native Mach-O binary for test execution.
+		c_src := if script.contains('sleep 30') {
+			'#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n'
+		} else if script.contains('out-line') {
+			'#include <stdio.h>\nint main(void) { printf("out-line\\n"); fprintf(stderr, "err-line\\n"); return 0; }\n'
+		} else {
+			'int main(void) { return 0; }\n'
+		}
+		c_path := '${p}.c'
+		os.write_file(c_path, c_src)!
+		defer { os.rm(c_path) or {} }
+		res := os.execute('cc -O0 "${c_path}" -o "${p}"')
+		if res.exit_code != 0 {
+			return error('failed to compile macOS test tool: ${res.output}')
+		}
+		os.chmod(p, 0o755)!
+		return p
+	}
 	os.write_file(p, script)!
 	os.chmod(p, 0o755)!
 	return p
@@ -64,10 +86,19 @@ fn test_program_rules_and_confinement_policy() {
 	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\nexit 0\n')!
 	_ = create_fake_tool(res, 'dez-deno', '#!/bin/sh\nexit 0\n')!
 
-	// Reject dangerous ffmpeg URL/script flags
+	// Reject dangerous ffmpeg URL/script flags while permitting pipe:
 	mut bad_ff := false
 	check_ffmpeg_args(['-i', 'https://evil.com/x.mp4']) or { bad_ff = true }
 	assert bad_ff
+	check_ffmpeg_args(['-i', 'pipe:0', '-f', 'wav', 'pipe:1'])!
+
+	mut bad_tool_msg := ''
+	prepare_tool_run(ToolRun{
+		run_id:  'bad-tool-1'
+		program: 'sh'
+		args:    ['-c', 'echo hi']
+	}, false) or { bad_tool_msg = err.msg() }
+	assert bad_tool_msg == 'Not a bundled tool: sh'
 
 	mut bad_deno := false
 	check_deno_user_args(['--allow-net', 'main.ts']) or { bad_deno = true }
@@ -83,9 +114,14 @@ fn test_program_rules_and_confinement_policy() {
 	}, false)!
 
 	assert prep.args.contains('--no-prompt')
+	assert prep.args.contains('--no-remote')
+	assert prep.args.contains('--no-npm')
+	assert prep.args.contains('--no-config')
+	assert prep.args.contains('--no-lock')
 	assert prep.args.contains('--v8-flags=--max-old-space-size=${default_deno_memory_mb}')
 	assert prep.policy.max_data_bytes == u64(2) * 1024 * 1024 * 1024
-	assert prep.policy.max_memory_bytes == u64(2) * 1024 * 1024 * 1024
+	assert prep.policy.max_memory_bytes == 0
+	assert prep.policy.max_processes == 0
 	assert prep.policy.deny_symlinks
 	assert prep.policy.strict_seccomp
 	assert prep.policy.isolate_process_group
@@ -157,9 +193,9 @@ fn test_kept_cancels_ring_and_live_execution() {
 	evs := cap.events.clone()
 	cap.mu.unlock()
 	joined := evs.join('\n')
-	assert joined.contains('out-line')
-	assert joined.contains('err-line')
-	assert joined.contains('"kind":"exited","code":0')
+	assert joined.contains('out-line'), 'expected out-line in ${evs}'
+	assert joined.contains('err-line'), 'expected err-line in ${evs}'
+	assert joined.contains('"kind":"exited","code":0'), 'expected exit 0 in ${evs}'
 
 	// Test KEPT_CANCELS ring limit of 16
 	for i := 0; i < kept_cancels + 4; i++ {
@@ -211,4 +247,69 @@ fn test_system_ffmpeg_ffprobe_and_confinement_filters() {
 		resolved := resolve_tool_path_with_system_fallback('dez-ffmpeg', true)!
 		assert resolved == ffmpeg_bin
 	}
+}
+
+fn test_tool_event_end_formats_and_stop_all_runs() {
+	assert tool_event_end('exited', 0) == '{"kind":"end","data":{"kind":"exited","code":0}}'
+	assert tool_event_end('exited', none) == '{"kind":"end","data":{"kind":"exited","code":null}}'
+	assert tool_event_end('cancelled', none) == '{"kind":"end","data":{"kind":"cancelled"}}'
+	assert tool_event_end('timedOut', none) == '{"kind":"end","data":{"kind":"timedOut"}}'
+
+	$if windows {
+		return
+	}
+	tmp := setup_test_tools_env('stopall')
+	defer { cleanup_test_tools_env(tmp) }
+	res := os.join_path(tmp, 'res')
+	_ = create_fake_tool(res, 'dez-ffmpeg', '#!/bin/sh\nsleep 30\n')!
+
+	done := chan bool{cap: 1}
+	spawn fn [done] () {
+		run_bundled_tool_with_opts(ToolRun{
+			run_id:           'stop-all-run-1'
+			program:          'dez-ffmpeg'
+			args:             ['-version']
+			timeout_ms:       30_000
+			max_output_bytes: 65536
+		}, false, fn (_ev string) {})
+		done <- true
+	}()
+
+	time.sleep(250 * time.millisecond)
+	stop_all_runs()
+	finished := <-done
+	assert finished
+}
+
+fn test_tool_stream_bridge_clamps_output_at_max_output() {
+	mut cap := unsafe { g_test_tool_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	mut bridge := &ToolStreamBridge{
+		emit:       capture_tool_ev
+		max_output: 10
+	}
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind:  .stdout
+		chunk: '1234567890'.bytes()
+	})
+	// Simulate an upstream overshoot chunk arriving at the exact cap boundary.
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind:  .stdout
+		chunk: 'EXTRA_BYTES'.bytes()
+	})
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind: .error
+		code: 'output_limit'
+	})
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	assert evs == [
+		'{"kind":"output","data":{"stream":"stdout","text":"1234567890"}}',
+		'{"kind":"end","data":{"kind":"outputTooLarge"}}',
+	]
 }

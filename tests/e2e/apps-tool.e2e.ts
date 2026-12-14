@@ -46,10 +46,10 @@ import { activeConversationId, endedReply, newTab, openToasts, submit } from './
 const CALLER: MockProvider = { id: 'caller', name: 'Caller Mock', modelId: 'caller-model', modelName: 'Caller Model' }
 const CHAT_PATH = mockChatPath(CALLER)
 
-// The built-in apps that the debug build ships (src-tauri/builtin-apps/),
+// The built-in apps that the debug build ships (src-vulpi/builtin-apps/),
 // by name: each listing of /apps has them besides the apps of a test. An
 // app is a folder of files, with no folder in it.
-const BUILT_IN_DIR = new URL('../../src-tauri/builtin-apps/', import.meta.url)
+const BUILT_IN_DIR = new URL('../../src-vulpi/builtin-apps/', import.meta.url)
 const BUILT_IN_APPS = fs.readdirSync(BUILT_IN_DIR).sort().map((name) => {
   const folder = new URL(`${name}/`, BUILT_IN_DIR)
   const files = fs.readdirSync(folder).sort()

@@ -26,9 +26,9 @@ import { fileURLToPath } from 'node:url';
 // https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tauriDir = join(root, 'src-tauri');
-const dmgFiles = join(tauriDir, 'dmg');
-const bundleDir = join(tauriDir, 'target', 'aarch64-apple-darwin', 'release', 'bundle');
+const vulpiDir = join(root, 'src-vulpi');
+const dmgFiles = join(vulpiDir, 'dmg');
+const bundleDir = join(root, 'target', 'release', 'bundle');
 const requirementsFile = join(root, 'scripts', 'dmgbuild-requirements.txt');
 const venvDir = join(root, 'node_modules', '.cache', 'dez-dmgbuild');
 const venvStamp = join(venvDir, 'dez-stamp.txt');

@@ -1,14 +1,14 @@
 import sbp from '@sbp/sbp'
-import type * as TauriCore from '@tauri-apps/api/core'
+import type * as VulpiApi from '@vulpi-apps/api'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { UnwritableImageTypeError, type ComposedImage, type DrawnImage, type DrawnMediaType, type ImageComposition, type ImageDrawing, type ImageSize } from '../model/chat/imageDrawing'
 import { findImageReferences, imageMarkdown, storedImageFile, type ImageFolder, type ImageMediaType } from '../model/chat/images'
 import { FileTooLargeError } from '../model/chat/mediaFiles'
 import './images'
 
-// Unit tests run outside Tauri, which gives the asset URL of a path.
-vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
-  ...await importOriginal<typeof TauriCore>(),
+// Unit tests run outside Vulpi, which gives the asset URL of a path.
+vi.mock('@vulpi-apps/api', async (importOriginal) => ({
+  ...await importOriginal<typeof VulpiApi>(),
   convertFileSrc: (path: string) => `asset://localhost${path}`,
 }))
 

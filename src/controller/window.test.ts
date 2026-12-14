@@ -9,7 +9,7 @@ import '../model/state/index'
 import './window'
 
 // The Dez window on one 1920x1080 screen at scale 1, with no frame, as the
-// Tauri window API reports it. Under GTK's Wayland backend the window reads
+// Vulpi window API reports it. Under GTK's Wayland backend the window reads
 // its place as (0,0), and `setPosition` does nothing.
 const desktop = vi.hoisted(() => ({
   wayland: false,
@@ -17,18 +17,11 @@ const desktop = vi.hoisted(() => ({
   listeners: [] as (() => void)[],
 }))
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true }))
+vi.mock('@vulpi-apps/api', () => ({ isBridgeAvailable: () => true }))
 vi.mock('../utils/platform', () => ({ isMacPlatform: false }))
-vi.mock('@tauri-apps/api/window', () => {
-  class LogicalSize {
-    constructor (readonly width: number, readonly height: number) {}
-  }
-  class PhysicalPosition {
-    constructor (readonly x: number, readonly y: number) {}
-  }
-  const area = { position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } }
-  const monitor = { ...area, workArea: area, scaleFactor: 1 }
-  const listen = async (listener: () => void) => {
+vi.mock('@vulpi-apps/window', () => {
+  const monitor = { name: 'DP-1', x: 0, y: 0, width: 1920, height: 1080, scale_factor: 1, is_primary: true }
+  const listen = (listener: () => void) => {
     desktop.listeners.push(listener)
     return () => {}
   }
@@ -37,10 +30,10 @@ vi.mock('@tauri-apps/api/window', () => {
     innerSize: async () => ({ width: desktop.window.width, height: desktop.window.height }),
     outerSize: async () => ({ width: desktop.window.width, height: desktop.window.height }),
     outerPosition: async () => desktop.wayland ? { x: 0, y: 0 } : { x: desktop.window.x, y: desktop.window.y },
-    setSize: async ({ width, height }: LogicalSize) => {
+    setSize: async (width: number, height: number) => {
       Object.assign(desktop.window, { width, height })
     },
-    setPosition: async ({ x, y }: PhysicalPosition) => {
+    setPosition: async (x: number, y: number) => {
       if (!desktop.wayland) Object.assign(desktop.window, { x, y })
     },
     maximize: async () => {
@@ -50,16 +43,13 @@ vi.mock('@tauri-apps/api/window', () => {
     isMinimized: async () => false,
     show: async () => {},
     setFocus: async () => {},
+    availableMonitors: async () => [monitor],
+    primaryMonitor: async () => monitor,
     onMoved: listen,
     onResized: listen,
   }
   return {
-    LogicalSize,
-    LogicalPosition: PhysicalPosition,
-    PhysicalPosition,
     getCurrentWindow: () => appWindow,
-    availableMonitors: async () => [monitor],
-    primaryMonitor: async () => monitor,
   }
 })
 

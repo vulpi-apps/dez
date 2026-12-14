@@ -31,3 +31,14 @@ dist-ssr
 
 # E2E failure screenshots
 /tests/e2e/artifacts/
+
+# Vulpi build & dev state
+/.vulpi/
+/target/
+/src-vulpi/icons/Assets.car
+/src-vulpi/binaries/dez-*
+/src-vulpi/binaries/.fetch-*/
+/src-vulpi/binaries/.update-*/
+/src-vulpi/.fonts-update-*/
+/src-vulpi/libs/skia-canvas/lib/skia.node
+/src-vulpi/.libs-update-*/

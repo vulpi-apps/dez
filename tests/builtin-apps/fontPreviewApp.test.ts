@@ -3,14 +3,14 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Font, Glyph, Path, parse } from 'opentype.js'
-import preview, { PREVIEW_SIZE, SAMPLE_TEXT, SPECIMEN_DIGITS, SPECIMEN_PANGRAMS, SPECIMEN_SIGNS, previewTexts, type FontPreviewFile, type PreviewLine } from '../../src-tauri/builtin-apps/dez-font-preview/main'
+import preview, { PREVIEW_SIZE, SAMPLE_TEXT, SPECIMEN_DIGITS, SPECIMEN_PANGRAMS, SPECIMEN_SIGNS, previewTexts, type FontPreviewFile, type PreviewLine } from '../../src-vulpi/builtin-apps/dez-font-preview/main'
 import { input, testRun, type TestInput, type TestRun } from './testing'
 
 // The fonts that Dez ships: Bebas Neue has TrueType outlines, and
 // Montserrat CFF outlines. JetBrains Mono has layout features that
 // opentype.js cannot apply; Noto Sans Hebrew, Arabic, and Symbols 2 have no
 // Latin letters.
-const shippedFont = (file: string) => fileURLToPath(new URL(`../../src-tauri/fonts/${file}`, import.meta.url))
+const shippedFont = (file: string) => fileURLToPath(new URL(`../../src-vulpi/fonts/${file}`, import.meta.url))
 const BEBAS = shippedFont('BebasNeue-Regular.ttf')
 const MONTSERRAT = shippedFont('Montserrat-Black.otf')
 const JETBRAINS_MONO = shippedFont('JetBrainsMono-Regular.ttf')

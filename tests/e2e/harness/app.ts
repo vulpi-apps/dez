@@ -13,9 +13,9 @@ export interface RunningApp {
   home: string
   /** Absolute path of the app binary under test. */
   binary: string
-  /** tauri-driver port; point webdriverio at 127.0.0.1:<port>. */
+  /** WebKitWebDriver port; point webdriverio at 127.0.0.1:<port>. */
   port: number
-  /** Kill the driver process group (driver -> WebKitWebDriver -> app) and
+  /** Kill the driver process group (WebKitWebDriver -> app) and
    * remove the temp HOME. Safe to call after deleteSession. */
   stop: () => Promise<void>
 }
@@ -23,19 +23,16 @@ export interface RunningApp {
 /**
  * Locate the app binary for tests. Precedence:
  * 1. `DEZ_E2E_BINARY` env override (absolute or cwd-relative path).
- * 2. `src-tauri/target/debug/dez` if it exists. It is used as is, even when
+ * 2. `target/debug/dez` if it exists. It is used as is, even when
  *    it is older than the source: after source changes, rebuild it with
- *    `npm run tauri build -- --debug --no-bundle`, or the suite tests stale
+ *    `npm run vulpi -- build --profile dev`, or the suite tests stale
  *    code.
- * 3. Build it with `npm run tauri build -- --debug --no-bundle` when
+ * 3. Build it with `npm run vulpi -- build --profile dev` when
  *    `DEZ_E2E_BUILD=1` (opt-in because the build is slow).
  *
- * The binary must be the self-contained `tauri build --debug --no-bundle`
- * output (frontend embedded). A plain `cargo build` binary uses devUrl and
- * would require a Vite server on port 1420, which e2e does not manage. So
- * does the binary of `npm run tauri dev`, which writes this same path: after
- * a `tauri dev` run every spec fails with "the app window did not show
- * within 60 s" until the binary is rebuilt.
+ * The binary must be the self-contained `vulpi build --profile dev`
+ * output (frontend embedded). A binary built with `vulpi dev` uses devUrl
+ * and would require a Vite server on port 1420, which e2e does not manage.
  */
 export function resolveBinary (): string {
   const override = process.env.DEZ_E2E_BINARY
@@ -47,28 +44,28 @@ export function resolveBinary (): string {
     return resolved
   }
 
-  const defaultBinary = path.join(repoRoot, 'src-tauri/target/debug/dez')
+  const defaultBinary = path.join(repoRoot, 'target/debug/dez')
   if (fs.existsSync(defaultBinary)) return defaultBinary
 
   if (process.env.DEZ_E2E_BUILD === '1') {
-    console.log('[e2e] debug binary missing; building (npm run tauri build -- --debug --no-bundle)...')
+    console.log('[e2e] debug binary missing; building (npm run vulpi -- build --profile dev)...')
     const result = spawnSync(
       'npm',
-      ['run', 'tauri', 'build', '--', '--debug', '--no-bundle'],
+      ['run', 'vulpi', '--', 'build', '--profile', 'dev'],
       { cwd: repoRoot, stdio: 'inherit' }
     )
     if (result.status !== 0) {
-      throw new Error('DEZ_E2E_BUILD=1 but `npm run tauri build -- --debug --no-bundle` failed')
+      throw new Error('DEZ_E2E_BUILD=1 but `npm run vulpi -- build --profile dev` failed')
     }
     if (!fs.existsSync(defaultBinary)) {
-      throw new Error(`tauri build succeeded but ${defaultBinary} is still missing`)
+      throw new Error(`vulpi build succeeded but ${defaultBinary} is still missing`)
     }
     return defaultBinary
   }
 
   throw new Error(
     `Dez debug binary not found at ${defaultBinary}.\n` +
-    'Build it with `npm run tauri build -- --debug --no-bundle`, ' +
+    'Build it with `npm run vulpi -- build --profile dev`, ' +
     'or set DEZ_E2E_BUILD=1 to let the harness build it, ' +
     'or point DEZ_E2E_BINARY at an existing binary.'
   )
@@ -104,14 +101,14 @@ async function waitForPort (port: number, timeoutMs = 30_000): Promise<void> {
     if (open) return
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
-  throw new Error(`tauri-driver did not open port ${port} within ${timeoutMs}ms`)
+  throw new Error(`WebKitWebDriver did not open port ${port} within ${timeoutMs}ms`)
 }
 
 /**
  * SIGTERM the driver's whole process group, escalating to SIGKILL.
- * tauri-driver is spawned detached so it leads its own group containing
- * itself, the WebKitWebDriver it spawns, and the app under test; killing
- * the group prevents orphaned app windows surviving teardown.
+ * WebKitWebDriver is spawned detached so it leads its own group containing
+ * itself and the app under test; killing the group prevents orphaned app
+ * windows surviving teardown.
  */
 async function killProcessGroup (child: ChildProcess): Promise<void> {
   if (child.pid == null) return
@@ -142,9 +139,9 @@ export interface AppOptions {
 }
 
 /**
- * Start tauri-driver wired to a fully isolated app instance:
+ * Start WebKitWebDriver wired to a fully isolated app instance:
  * - fresh temp HOME so the app's ~/.config/dez data can never touch the
- *   real user profile (Rust derives the config dir from $HOME);
+ *   real user profile (V derives the config dir from $HOME);
  * - XDG_CONFIG_HOME set to the temp HOME's `.config` too: GLib and GTK read
  *   it before $HOME/.config, and GitHub's Ubuntu runners set it to the
  *   runner's own ~/.config, so GTK settings seeded in the temp HOME would be
@@ -153,29 +150,20 @@ export interface AppOptions {
  *   app keeps the temp copies of clips in `<cache>/dez/media`, and deletes
  *   the old ones there when it starts, so a run must never get the real
  *   cache folder;
- * - TAURI_WEBVIEW_AUTOMATION=true inherited down the spawn chain
- *   (tauri-driver -> WebKitWebDriver -> app) to enable wry's automation
- *   session — without it, new-session requests hang forever;
- * - unique free ports for both the proxy and the native driver so runs
- *   never collide with a stray driver or with each other;
+ * - VULPI_WEBVIEW_AUTOMATION=1 inherited down the spawn chain
+ *   (WebKitWebDriver -> app) to enable WebKitGTK's automation session —
+ *   without it, new-session requests hang forever;
+ * - unique free port for WebKitWebDriver so runs never collide with a stray
+ *   driver or with each other;
  * - `options.env`: extra variables for the driver and the app it launches.
  */
 export async function startApp (options: AppOptions = {}): Promise<RunningApp> {
   const binary = resolveBinary()
   const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dez-e2e-'))
   const port = await findFreePort()
-  let nativePort = await findFreePort()
-  // The kernel may re-issue the just-released port; the two listeners must differ.
-  while (nativePort === port) nativePort = await findFreePort()
 
-  const args = ['--port', String(port), '--native-port', String(nativePort)]
-  // CI may install WebKitWebDriver somewhere not on tauri-driver's search path;
-  // allow pinning the native driver explicitly.
-  if (process.env.DEZ_E2E_NATIVE_DRIVER) {
-    args.push('--native-driver', process.env.DEZ_E2E_NATIVE_DRIVER)
-  }
-
-  const driver = spawn('tauri-driver', args, {
+  const driverBin = process.env.DEZ_E2E_NATIVE_DRIVER || 'WebKitWebDriver'
+  const driver = spawn(driverBin, [`--port=${port}`], {
     cwd: repoRoot,
     detached: true,
     env: {
@@ -184,7 +172,7 @@ export async function startApp (options: AppOptions = {}): Promise<RunningApp> {
       HOME: home,
       XDG_CONFIG_HOME: path.join(home, '.config'),
       XDG_CACHE_HOME: path.join(home, '.cache'),
-      TAURI_WEBVIEW_AUTOMATION: 'true'
+      VULPI_WEBVIEW_AUTOMATION: '1'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -211,7 +199,7 @@ export async function startApp (options: AppOptions = {}): Promise<RunningApp> {
     await waitForPort(port)
   } catch (err) {
     await cleanup()
-    console.error('[e2e] tauri-driver failed to start; driver output:\n' + driverOutput)
+    console.error(`[e2e] ${driverBin} failed to start; driver output:\n` + driverOutput)
     throw err
   }
 

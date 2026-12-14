@@ -1,11 +1,12 @@
 import sbp from '@sbp/sbp'
-import { Channel, invoke } from '@tauri-apps/api/core'
-import { homeDir, resolveResource } from '@tauri-apps/api/path'
-import { save, type SaveDialogOptions } from '@tauri-apps/plugin-dialog'
-import { writeTextFile } from '@tauri-apps/plugin-fs'
+import { Channel, invoke, invokeBinary, paths } from '@vulpi-apps/api'
+import { save, type SaveDialogOptions } from '@vulpi-apps/plugin-dialog'
+import { writeTextFile } from '@vulpi-apps/plugin-fs'
 import type {
   NativeDownloadRule,
+  NativeHttpBody,
   NativeHttpDownload,
+  NativeHttpHeaders,
   NativeHttpRequest,
   NativeHttpResponse,
   NativeHttpStreamEvent,
@@ -26,114 +27,242 @@ import type {
 } from './nativeTypes'
 import { holdingCachePath } from './cacheHolds'
 
+function parseCommandResult<T> (raw: unknown): T {
+  if (typeof raw !== 'string') return raw as T
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return raw as T
+  }
+}
+
+function serializeHttpBody (body?: NativeHttpBody): NativeHttpBody | undefined {
+  if (body === undefined) return undefined
+  if (typeof body === 'string') return body
+  return { base64: body.base64 }
+}
+
+function normalizeHttpHeaders (rawHeaders: unknown): NativeHttpHeaders {
+  if (!Array.isArray(rawHeaders)) {
+    return (rawHeaders && typeof rawHeaders === 'object' ? rawHeaders : {}) as NativeHttpHeaders
+  }
+  const out: NativeHttpHeaders = {}
+  for (const pair of rawHeaders) {
+    if (!Array.isArray(pair) || pair.length < 2) continue
+    const key = String(pair[0])
+    const val = String(pair[1])
+    out[key] = key in out ? `${out[key]}, ${val}` : val
+  }
+  return out
+}
+
+function normalizeHttpBodyBytes (rawBody: unknown): number[] {
+  if (Array.isArray(rawBody)) return rawBody
+  if (rawBody instanceof Uint8Array) return Array.from(rawBody)
+  if (typeof rawBody === 'string') return Array.from(new TextEncoder().encode(rawBody))
+  return []
+}
+
+async function bytesFromInvokeResult (raw: unknown): Promise<Uint8Array> {
+  if (raw instanceof Uint8Array) return raw
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
+  const parsed = parseCommandResult<unknown>(raw)
+  if (parsed instanceof Uint8Array) return parsed
+  if (parsed instanceof ArrayBuffer) return new Uint8Array(parsed)
+  if (Array.isArray(parsed)) return new Uint8Array(parsed)
+  if (typeof parsed === 'string' && parsed.startsWith('vulpi://ipc-bin/')) {
+    const resp = await fetch(parsed)
+    if (!resp.ok) throw new Error(`Failed to fetch binary payload (HTTP ${resp.status})`)
+    return new Uint8Array(await resp.arrayBuffer())
+  }
+  throw new Error('Unexpected binary response from load_app_file_bytes')
+}
+
 // TODO: in the future, use the star selector here to just directly invoke these
-// without having to have a copy of every rust-function here. You'll have to forgive the AI.
+// without having to have a copy of every backend function here.
+
+sbp('sbp/selectors/unsafe', ['dez.native/userIdleMs'])
 
 export default sbp('sbp/selectors/register', {
-  'dez.native/getProviderSecret' (providerId: string): Promise<string | null> {
-    return invoke<string | null>('get_provider_secret', { providerId })
+  async 'dez.native/getProviderSecret' (providerId: string): Promise<string | null> {
+    return parseCommandResult<string | null>(await invoke<unknown>('get_provider_secret', { providerId }))
   },
 
-  'dez.native/getCopilotChatToken' (): Promise<CopilotChatToken> {
-    return invoke<CopilotChatToken>('get_copilot_chat_token')
+  async 'dez.native/getCopilotChatToken' (): Promise<CopilotChatToken> {
+    return parseCommandResult<CopilotChatToken>(await invoke<unknown>('get_copilot_chat_token'))
   },
 
-  'dez.native/saveProviderSecret' (providerId: string, secret: string): Promise<void> {
-    return invoke('save_provider_secret', { providerId, secret })
+  async 'dez.native/saveProviderSecret' (providerId: string, secret: string): Promise<void> {
+    await invoke('save_provider_secret', { providerId, secret })
   },
 
-  'dez.native/deleteProviderSecret' (providerId: string): Promise<void> {
-    return invoke('delete_provider_secret', { providerId })
+  async 'dez.native/deleteProviderSecret' (providerId: string): Promise<void> {
+    await invoke('delete_provider_secret', { providerId })
   },
 
-  'dez.native/getConfiguredProviderIds' (): Promise<string[]> {
-    return invoke<string[]>('get_configured_provider_ids')
+  async 'dez.native/getConfiguredProviderIds' (): Promise<string[]> {
+    return parseCommandResult<string[]>(await invoke<unknown>('get_configured_provider_ids'))
   },
 
-  'dez.native/httpRequest' (request: NativeHttpRequest): Promise<NativeHttpResponse> {
-    return invoke<NativeHttpResponse>('http_request', { request })
+  async 'dez.native/httpRequest' (request: NativeHttpRequest): Promise<NativeHttpResponse> {
+    const raw = parseCommandResult<{
+      status: number
+      statusText?: string
+      headers: unknown
+      body: unknown
+    }>(await invoke<unknown>('http_request', {
+      url: request.url,
+      method: request.method,
+      headers: request.headers ?? {},
+      ...(request.body !== undefined ? { body: serializeHttpBody(request.body) } : {}),
+      ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+    }))
+    return {
+      status: raw.status,
+      ...(raw.statusText !== undefined ? { statusText: raw.statusText } : {}),
+      headers: normalizeHttpHeaders(raw.headers),
+      body: normalizeHttpBodyBytes(raw.body),
+    }
   },
 
-  'dez.native/streamHttp' (request: NativeHttpRequest, requestId: string, onEvent: Channel<NativeHttpStreamEvent>): Promise<void> {
-    return invoke('stream_http', { request, requestId, onEvent })
+  async 'dez.native/streamHttp' (request: NativeHttpRequest, requestId: string, onEvent: Channel<NativeHttpStreamEvent>): Promise<void> {
+    await invoke('stream_http', {
+      streamId: requestId,
+      channelId: onEvent.id,
+      url: request.url,
+      method: request.method,
+      headers: request.headers ?? {},
+      ...(request.body !== undefined ? { body: serializeHttpBody(request.body) } : {}),
+      ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+    })
   },
 
   // Stops a `streamHttp` or a `downloadAppFile` request.
-  'dez.native/cancelHttpStream' (requestId: string): Promise<void> {
-    return invoke('cancel_http_stream', { requestId })
+  async 'dez.native/cancelHttpStream' (requestId: string): Promise<void> {
+    await invoke('cancel_http_stream', { streamId: requestId, requestId })
   },
 
   // Sends a request and writes the response body to `file`, so the bytes of
   // a clip do not pass through the webview. Only a response that the rule
-  // accepts is saved (`download_app_file` in src-tauri/src/http_bridge.rs);
+  // accepts is saved (`download_app_file` in src-vulpi/http_bridge.v);
   // read `saved` of the result. Rejects on a network error, a body over
   // `rule.maxBytes`, and a cancel. A download into the cache root holds its
   // target while it runs, so that Delete Unreferenced Files does not take
   // its files (cacheHolds.ts); every download of a clip comes here, the
   // ones of the model layer too.
   'dez.native/downloadAppFile' (request: NativeHttpRequest, requestId: string, file: AppFileRef, rule: NativeDownloadRule): Promise<NativeHttpDownload> {
-    const download = () => invoke<NativeHttpDownload>('download_app_file', { request, requestId, root: file.root, path: file.path, rule })
+    const download = async (): Promise<NativeHttpDownload> => {
+      const raw = parseCommandResult<{
+        status: number
+        statusText?: string
+        headers: unknown
+        saved: boolean
+        body: unknown
+      }>(await invoke<unknown>('download_app_file', {
+        requestId,
+        url: request.url,
+        method: request.method,
+        headers: request.headers ?? {},
+        ...(request.body !== undefined ? { body: serializeHttpBody(request.body) } : {}),
+        root: file.root,
+        path: file.path,
+        save: true,
+        ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+        maxBytes: rule.maxBytes,
+        ...(rule.contentTypes ? { contentTypes: rule.contentTypes } : {}),
+      }))
+      return {
+        status: raw.status,
+        ...(raw.statusText !== undefined ? { statusText: raw.statusText } : {}),
+        headers: normalizeHttpHeaders(raw.headers),
+        saved: raw.saved,
+        body: normalizeHttpBodyBytes(raw.body),
+      }
+    }
     return file.root === 'cache' ? holdingCachePath(file.path, download) : download()
   },
 
-  'dez.native/getLatestRelease' (): Promise<LatestRelease> {
-    return invoke<LatestRelease>('get_latest_release')
+  async 'dez.native/getLatestRelease' (): Promise<LatestRelease> {
+    return parseCommandResult<LatestRelease>(await invoke<unknown>('get_latest_release'))
   },
 
-  'dez.native/copilotStartDeviceFlow' (): Promise<CopilotDeviceFlowResponse> {
-    return invoke<CopilotDeviceFlowResponse>('copilot_start_device_flow')
+  async 'dez.native/copilotStartDeviceFlow' (): Promise<CopilotDeviceFlowResponse> {
+    const raw = parseCommandResult<Record<string, unknown>>(await invoke<unknown>('copilot_start_device_flow'))
+    return {
+      user_code: String(raw.user_code ?? raw.userCode ?? ''),
+      verification_uri: String(raw.verification_uri ?? raw.verificationUri ?? ''),
+      device_code: String(raw.device_code ?? raw.deviceCode ?? ''),
+    }
   },
 
-  'dez.native/copilotPollDeviceFlow' (deviceCode: string): Promise<boolean> {
-    return invoke<boolean>('copilot_poll_device_flow', { deviceCode })
+  async 'dez.native/copilotPollDeviceFlow' (deviceCode: string): Promise<boolean> {
+    const raw = parseCommandResult<boolean | { status?: string; error?: string | null }>(
+      await invoke<unknown>('copilot_poll_device_flow', { deviceCode })
+    )
+    if (typeof raw === 'boolean') return raw
+    if (raw.status === 'complete') return true
+    if (raw.status === 'pending' || raw.status === 'slow_down') return false
+    throw new Error(raw.error ?? 'Copilot authorization failed.')
   },
 
-  'dez.native/saveConversationFile' (id: string, content: string): Promise<void> {
-    return invoke('save_conversation_file', { id, content })
+  async 'dez.native/saveConversationFile' (id: string, content: string): Promise<void> {
+    await invoke('save_conversation_file', { id, content })
   },
 
-  'dez.native/loadConversationFile' (id: string): Promise<string> {
-    return invoke<string>('load_conversation_file', { id })
+  async 'dez.native/loadConversationFile' (id: string): Promise<string> {
+    const raw = parseCommandResult<string | { content?: string | null } | null>(
+      await invoke<unknown>('load_conversation_file', { id })
+    )
+    if (raw === null) return ''
+    return typeof raw === 'string' ? raw : (raw.content ?? '')
   },
 
-  'dez.native/listConversationFiles' (includeContent: boolean): Promise<ConversationFile[]> {
-    return invoke<ConversationFile[]>('list_conversation_files', { includeContent })
+  async 'dez.native/listConversationFiles' (includeContent: boolean): Promise<ConversationFile[]> {
+    return parseCommandResult<ConversationFile[]>(await invoke<unknown>('list_conversation_files', { includeContent }))
   },
 
-  'dez.native/deleteConversationFile' (id: string): Promise<void> {
-    return invoke('delete_conversation_file', { id })
+  async 'dez.native/deleteConversationFile' (id: string): Promise<void> {
+    await invoke('delete_conversation_file', { id })
   },
 
   // `path` is relative to a root folder (the app folder when `root` is
-  // missing), with `/` between folders (`assets/images/<uuid>.png`). The
-  // content goes as the raw IPC body, so bytes are not sent as a JSON number
-  // array; text goes as UTF-8. The root and the path go unencoded in
-  // headers: the Rust path rule (`app_file_path` in
-  // src-tauri/src/persistence.rs) allows only header-safe ASCII.
-  'dez.native/saveAppFile' (path: string, content: string | Uint8Array, root: AppFileRoot = 'app'): Promise<void> {
+  // missing), with `/` between folders (`assets/images/<uuid>.png`).
+  async 'dez.native/saveAppFile' (path: string, content: string | Uint8Array, root: AppFileRoot = 'app'): Promise<void> {
     const body = typeof content === 'string' ? new TextEncoder().encode(content) : content
-    return invoke('save_app_file', body, { headers: { root, path } })
+    await invokeBinary('save_app_file', body, 'application/octet-stream', { args: { root, path } })
   },
 
   // A missing file reads as ''.
-  'dez.native/loadAppFile' (path: string): Promise<string> {
-    return invoke<string>('load_app_file', { path })
+  async 'dez.native/loadAppFile' (path: string): Promise<string> {
+    try {
+      return parseCommandResult<string>(await invoke<unknown>('load_app_file', { root: 'app', path }))
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.includes('File not found') || msg.includes('ENOENT')) return ''
+      throw error
+    }
   },
 
   // Rejects when the file is missing. In a place that programs own (the
   // cache root, and `apps/` and `work/` of the app root; `is_program_owned`
-  // in src-tauri/src/persistence.rs) it also rejects for all that is no
+  // in src-vulpi/persistence.v) it also rejects for all that is no
   // regular file. It has no size limit: ask `dez.native/listFileTree` for
   // the size of a file that a program can have made.
   async 'dez.native/loadAppFileBytes' (path: string, root: AppFileRoot = 'app'): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<ArrayBuffer>('load_app_file_bytes', { root, path }))
+    const canUseBinaryStore = typeof location !== 'undefined' && location.protocol === 'vulpi:'
+    const raw = await invoke<unknown>('load_app_file_bytes', {
+      root,
+      path,
+      ...(canUseBinaryStore ? { asBinaryUri: true } : {}),
+    })
+    return bytesFromInvokeResult(raw)
   },
 
   // A missing file is not an error. With `folder`, the path names a folder,
   // which goes with all that it holds; only a folder of the cache root, or
   // one below `apps/` or `work/` of the app root, can be deleted.
-  'dez.native/deleteAppFile' (path: string, root: AppFileRoot = 'app', { folder = false }: { folder?: boolean } = {}): Promise<void> {
-    return invoke('delete_app_file', { root, path, folder })
+  async 'dez.native/deleteAppFile' (path: string, root: AppFileRoot = 'app', { folder = false }: { folder?: boolean } = {}): Promise<void> {
+    await invoke('delete_app_file', { root, path, folder })
   },
 
   // Makes a folder that only the user can open, with the missing folders
@@ -141,26 +270,27 @@ export default sbp('sbp/selectors/register', {
   // cache root, and below `apps/` or `work/` of the app root. Make the
   // folder of an app with this: a save or a move makes a missing folder
   // that others can open.
-  'dez.native/createFolder' (path: string, root: AppFileRoot = 'app'): Promise<void> {
-    return invoke('create_folder', { root, path })
+  async 'dez.native/createFolder' (path: string, root: AppFileRoot = 'app'): Promise<void> {
+    await invoke('create_folder', { root, path })
   },
 
   // Moves a file, also from one root to the other. A file at `to` is
   // replaced; a missing file at `from` rejects. Only the user can read the
   // file after the move.
-  //
-  // A folder at `from` moves with all that it holds, where a folder can be
-  // deleted (`dez.native/deleteAppFile`), and only inside one file system.
-  // Unlike a file, it replaces nothing: a file or a folder at `to` rejects.
-  'dez.native/moveAppFile' (from: AppFileRef, to: AppFileRef): Promise<void> {
-    return invoke('move_app_file', { fromRoot: from.root, fromPath: from.path, toRoot: to.root, toPath: to.path })
+  async 'dez.native/moveAppFile' (from: AppFileRef, to: AppFileRef): Promise<void> {
+    await invoke('move_app_file', {
+      fromRoot: from.root,
+      fromPath: from.path,
+      toRoot: to.root,
+      toPath: to.path,
+    })
   },
 
   // The files directly in a folder, or with `folders` the folders directly
   // in it, in no fixed order. A missing folder lists as empty. Left out: an
   // entry whose name is no valid path segment of the app-file selectors.
-  'dez.native/listAppFiles' (path: string, root: AppFileRoot = 'app', { folders = false }: { folders?: boolean } = {}): Promise<AppFileEntry[]> {
-    return invoke<AppFileEntry[]>('list_app_files', { root, path, folders })
+  async 'dez.native/listAppFiles' (path: string, root: AppFileRoot = 'app', { folders = false }: { folders?: boolean } = {}): Promise<AppFileEntry[]> {
+    return parseCommandResult<AppFileEntry[]>(await invoke<unknown>('list_app_files', { root, path, folders }))
   },
 
   // What is at a path and, for a folder, every entry below it at any depth
@@ -168,33 +298,29 @@ export default sbp('sbp/selectors/register', {
   // and it follows no link. It lists at most `maxEntries` entries, so that a
   // folder which a program filled costs a known amount of work; with 0 it
   // tells only what the path is, and whether a folder holds anything.
-  'dez.native/listFileTree' (path: string, maxEntries: number, root: AppFileRoot = 'app'): Promise<FileTree> {
-    return invoke<FileTree>('list_file_tree', { root, path, maxEntries })
+  async 'dez.native/listFileTree' (path: string, maxEntries: number, root: AppFileRoot = 'app'): Promise<FileTree> {
+    return parseCommandResult<FileTree>(await invoke<unknown>('list_file_tree', { root, path, maxEntries }))
   },
 
   // The absolute path of a root folder.
-  'dez.native/getAppDir' (root: AppFileRoot = 'app'): Promise<string> {
-    return invoke<string>('get_app_dir', { root })
+  async 'dez.native/getAppDir' (root: AppFileRoot = 'app'): Promise<string> {
+    return parseCommandResult<string>(await invoke<unknown>('get_app_dir', { root }))
   },
 
-  // Runs a program that Dez ships (src-tauri/src/bundled_tools.rs) to its
+  // Runs a program that Dez ships (src-vulpi/bundled_tools.v) to its
   // end, and resolves with how it ended; only `exited` is an end that the
   // program chose. `onOutput` gets the output while the program runs, as
   // pieces of text in the order of each stream (a piece is not a line).
-  // Rejects when the run did not start: a bad folder path or input file, a
-  // `runId` that is active, a program that is missing, a run that the rules
-  // of its program refuse. The error of a program that must be confined, on
-  // a computer whose OS cannot confine it, starts with `No confinement: `
-  // (`NO_CONFINEMENT` in src-tauri/src/confinement.rs).
-  //
-  // The channel is made here, not by the caller as for `streamHttp`: the end
-  // of a run is its last channel event (a command result can come before
-  // the last output), so this selector can give it as its result.
   'dez.native/runBundledTool' (run: BundledToolRun, runId: string, onOutput: (output: BundledToolOutput) => void): Promise<BundledToolEnd> {
     return new Promise((resolve, reject) => {
       let outputFailed = false
-      const onEvent = new Channel<BundledToolEvent>((event) => {
+      let settled = false
+      const channelId = `tool-${runId}`
+      const onEvent = new Channel<BundledToolEvent>(channelId, { stream: true })
+      onEvent.onmessage = (event) => {
         if (event.kind === 'end') {
+          settled = true
+          onEvent.close()
           resolve(event.data)
           return
         }
@@ -207,105 +333,116 @@ export default sbp('sbp/selectors/register', {
           onOutput(event.data)
         } catch (error) {
           outputFailed = true
+          settled = true
+          onEvent.close()
           console.error('The output handler of a bundled tool failed:', error)
           reject(error)
           invoke('cancel_bundled_tool', { runId }).catch((cancelError: unknown) => {
             console.error('Failed to stop a bundled tool:', cancelError)
           })
         }
+      }
+      onEvent.onerror = (error) => {
+        if (settled) return
+        settled = true
+        onEvent.close()
+        reject(error)
+      }
+      invoke('run_bundled_tool', {
+        runId,
+        channelId: onEvent.id,
+        tool: run.tool,
+        args: run.args,
+        stdin: run.stdin,
+        folder: run.folder,
+        inputs: run.inputs,
+        timeoutMs: run.timeoutMs,
+        maxOutputBytes: run.maxOutputBytes,
+        ...(run.appFolder !== undefined ? { appFolder: run.appFolder } : {}),
+        ...(run.builtInApp !== undefined ? { builtInApp: run.builtInApp } : {}),
+        ...(run.conversationFolder !== undefined ? { conversationFolder: run.conversationFolder } : {}),
+        ...(run.nativeCanvas !== undefined ? { nativeCanvas: run.nativeCanvas } : {}),
+        ...(run.timeZone !== undefined ? { timeZone: run.timeZone } : {}),
+      }).catch((err) => {
+        if (!settled) {
+          settled = true
+          onEvent.close()
+          reject(err)
+        }
       })
-      invoke('run_bundled_tool', { run, runId, onEvent }).catch(reject)
     })
   },
 
-  // Stops a `runBundledTool` run, which then ends as `cancelled`. The
-  // backend runs each command as its own task, so a cancel can come before
-  // its run: the backend keeps the newest few cancels of runs that are not
-  // active, and such a run starts as stopped. A cancel after the end of its
-  // run is kept too, so give each run a new `runId`.
-  'dez.native/cancelBundledTool' (runId: string): Promise<void> {
-    return invoke('cancel_bundled_tool', { runId })
+  // Stops a `runBundledTool` run, which then ends as `cancelled`.
+  async 'dez.native/cancelBundledTool' (runId: string): Promise<void> {
+    await invoke('cancel_bundled_tool', { runId })
   },
 
-  // Writes `text` to the input of a `runBundledTool` run with `stdin`, after
-  // the texts of the earlier writes; the program gets it as it is, so a line
-  // needs its `\n`. Resolves when the text is in the queue of the run, which
-  // waits while the program does not read. Rejects when no run with this id
-  // is active, when the run has no `stdin`, and when its program closed its
-  // input. The backend runs each command as its own task, so:
-  // - a write can come before its run is active: write only after the run
-  //   gave an output;
-  // - two writes at the same time have no order: wait for each one.
-  // The input stays open to the end of the run; there is no way to close it.
-  'dez.native/writeBundledToolInput' (runId: string, text: string): Promise<void> {
-    return invoke('write_bundled_tool_input', { runId, text })
+  // Writes `text` to the input of a `runBundledTool` run with `stdin`.
+  async 'dez.native/writeBundledToolInput' (runId: string, text: string): Promise<void> {
+    await invoke('write_bundled_tool_input', { runId, data: text })
   },
 
   // The canonical paths of the OS temp folders that exist
-  // (src-tauri/src/commands.rs `temp_folders`).
-  'dez.native/tempFolders' (): Promise<string[]> {
-    return invoke<string[]>('temp_folders')
+  // (src-vulpi/commands.v `temp_folders`).
+  async 'dez.native/tempFolders' (): Promise<string[]> {
+    return parseCommandResult<string[]>(await invoke<unknown>('temp_folders'))
   },
 
   // The absolute path of a file with no symlink, `.`, or `..` in it. Rejects
   // for a missing file.
-  'dez.native/canonicalPath' (path: string): Promise<string> {
-    return invoke<string>('canonical_path', { path })
+  async 'dez.native/canonicalPath' (path: string): Promise<string> {
+    return parseCommandResult<string>(await invoke<unknown>('canonical_path', { path }))
   },
 
   // The paths of the files of the newest file drag on macOS (the drag
   // pasteboard); an empty list on other platforms.
-  'dez.native/draggedFilePaths' (): Promise<string[]> {
-    return invoke<string[]>('dragged_file_paths')
+  async 'dez.native/draggedFilePaths' (): Promise<string[]> {
+    return parseCommandResult<string[]>(await invoke<unknown>('dragged_file_paths'))
   },
 
-  // The user's home folder (Tauri's path API, which `core:default` in
-  // src-tauri/capabilities/default.json allows).
+  // The user's home folder.
   'dez.native/homeDir' (): Promise<string> {
-    return homeDir()
+    return paths.homeDir()
   },
 
-  // The absolute path of a file of the bundle's resource folder
-  // (`bundle.resources` of src-tauri/tauri.conf.json), from its path in that
-  // folder, as in `fonts/NotoSans-Regular.ttf`. A cargo build has the
-  // resources next to its program (tauri-build copies them there). It does
-  // not check that the file is there. `core:default` allows it.
+  // The absolute path of a file of the bundle's resource folder, from its
+  // path in that folder, as in `fonts/NotoSans-Regular.ttf`.
   'dez.native/resourcePath' (relative: string): Promise<string> {
-    return resolveResource(relative)
+    return paths.resolveResource(relative)
   },
 
-  'dez.native/isWindowFullscreen' (): Promise<boolean> {
-    return invoke<boolean>('is_window_fullscreen')
+  async 'dez.native/isWindowFullscreen' (): Promise<boolean> {
+    return parseCommandResult<boolean>(await invoke<unknown>('is_window_fullscreen'))
   },
 
   // "x11", "wayland", or another GDK backend name on Linux; null on the other
-  // platforms (src-tauri/src/commands.rs `gdk_backend`).
-  'dez.native/gdkBackend' (): Promise<string | null> {
-    return invoke<string | null>('gdk_backend')
+  // platforms (src-vulpi/commands.v `gdk_backend`).
+  async 'dez.native/gdkBackend' (): Promise<string | null> {
+    const res = parseCommandResult<string | null>(await invoke<unknown>('gdk_backend'))
+    return res === '' ? null : res
   },
 
-  'dez.native/openDevtools' (): Promise<void> {
-    return invoke('open_devtools')
+  async 'dez.native/openDevtools' (): Promise<void> {
+    await invoke('open_devtools')
   },
 
   // `onClick` gets one message when the user clicks the notification, after
-  // Rust brought the window to the front. It resolves when the notification
-  // shows; the wait for a click goes on in Rust.
-  'dez.native/showNotification' (title: string, body: string, onClick: Channel<null>): Promise<void> {
-    return invoke('show_notification', { title, body, onClick })
+  // the native layer brought the window to the front.
+  async 'dez.native/showNotification' (title: string, body: string, onClick: Channel<null>): Promise<void> {
+    await invoke('show_notification', { title, body, channelId: onClick.id })
   },
 
   // Milliseconds since the last user input anywhere on the computer, or null
-  // when this desktop gives no idle time (src-tauri/src/idle.rs).
-  'dez.native/userIdleMs' (): Promise<number | null> {
-    return invoke<number | null>('user_idle_ms')
+  // when this desktop gives no idle time (src-vulpi/idle.v).
+  async 'dez.native/userIdleMs' (): Promise<number | null> {
+    return parseCommandResult<number | null>(await invoke<unknown>('user_idle_ms'))
   },
 
-  // Returns the chosen path, or null when the user cancels. The dialog
-  // plugin adds that exact path to the fs scope, so `writeTextFile` below
-  // may write only files that the user picked here.
-  'dez.native/showSaveDialog' (options: SaveDialogOptions): Promise<string | null> {
-    return save(options)
+  // Returns the chosen path, or null when the user cancels.
+  async 'dez.native/showSaveDialog' (options: SaveDialogOptions): Promise<string | null> {
+    const result = await save({ ...options, grant: true })
+    return result.cancelled || !result.path ? null : result.path
   },
 
   'dez.native/writeTextFile' (path: string, content: string): Promise<void> {
@@ -313,10 +450,8 @@ export default sbp('sbp/selectors/register', {
   },
 
   // Copies the file at the absolute path `source` to `target`, as a file
-  // of the user (src-tauri/src/commands.rs `export_file`). Rust refuses a
-  // `target` that is not in the fs scope: only a path that the user picked
-  // with `showSaveDialog` (or dropped) is.
-  'dez.native/exportFile' (source: string, target: string): Promise<void> {
-    return invoke('export_file', { source, target })
+  // of the user (src-vulpi/commands.v `export_file`).
+  async 'dez.native/exportFile' (source: string, target: string): Promise<void> {
+    await invoke('export_file', { source, target })
   },
 })

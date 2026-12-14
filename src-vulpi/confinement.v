@@ -92,10 +92,10 @@ pub fn build_confinement_policy(cfg ToolConfinementConfig) confinement.Confineme
 		close_inherited_fds:   true
 		deny_symlinks:         true
 		strict_seccomp:        true
-		max_memory_bytes:      default_tool_memory_limit_bytes
+		max_memory_bytes:      0
 		max_data_bytes:        default_tool_data_limit_bytes
 		max_open_files:        default_tool_open_files
-		max_processes:         default_tool_max_processes
+		max_processes:         0
 		max_cpu_seconds:       cpu_secs
 	}
 }

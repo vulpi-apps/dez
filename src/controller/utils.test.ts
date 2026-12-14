@@ -12,7 +12,7 @@ const system = vi.hoisted(() => ({
   failOpen: false,
 }))
 
-vi.mock('@tauri-apps/plugin-opener', () => ({
+vi.mock('@vulpi-apps/plugin-opener', () => ({
   openPath: async (path: string): Promise<void> => {
     if (system.failOpen) throw new Error('No file manager answered')
     system.opened.push(path)

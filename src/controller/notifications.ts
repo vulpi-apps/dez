@@ -1,6 +1,6 @@
 import sbp from '@sbp/sbp'
-import { Channel } from '@tauri-apps/api/core'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { Channel } from '@vulpi-apps/api'
+import { getCurrentWindow } from '@vulpi-apps/window'
 import type { Tab } from '../model/chat/types'
 import type { SettingsSnapshot } from '../model/state'
 import type { StreamEndStatus } from '../model/streams/types'
@@ -56,8 +56,11 @@ function showReplyTab(tabId: string): void {
 }
 
 async function showReplyNotification(tab: Tab, status: AlertedStatus): Promise<void> {
-  const onClick = new Channel<null>()
-  onClick.onmessage = () => showReplyTab(tab.id)
+  const onClick = new Channel<null>(`notify-${crypto.randomUUID()}`, { stream: true })
+  onClick.onmessage = () => {
+    onClick.close()
+    showReplyTab(tab.id)
+  }
   await sbp('dez.native/showNotification', tab.title, NOTIFICATION_BODY[status], onClick)
 }
 

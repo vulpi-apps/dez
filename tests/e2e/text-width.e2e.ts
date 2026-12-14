@@ -64,10 +64,10 @@ describe('text column width', () => {
   // The window API that the app uses, called in the page.
   async function resizeWindow (width: number): Promise<void> {
     await browser.execute(async (size: { width: number, height: number }) => {
-      const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+      const vulpi = Reflect.get(window, '__vulpi__') as {
         invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
       }
-      await internals.invoke('plugin:window|set_size', { label: 'main', value: { Logical: size } })
+      await vulpi.invoke('window.set_size', { window_id: 0, width: size.width, height: size.height, logical: true })
     }, { width, height: HEIGHT })
     await waitForValue(browser, `page width after a resize to ${width}`, async () => (await columnLayout()).windowWidth, width)
   }

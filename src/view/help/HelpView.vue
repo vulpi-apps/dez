@@ -32,9 +32,9 @@ import { shortcutKeyText } from '../../model/shortcuts'
 import { byteSizeText } from '../../utils/byteSize'
 import { countOf, countText } from '../../utils/countText'
 import { DEZ_DISCUSSIONS_URL } from '../../utils/dezLinks'
-import bundledPrograms from '../../../src-tauri/binaries/manifest.json'
-import bundledFonts from '../../../src-tauri/fonts/manifest.json'
-import { libraries as shippedLibraries } from '../../../src-tauri/libs/manifest.json'
+import bundledPrograms from '../../../src-vulpi/binaries/manifest.json'
+import bundledFonts from '../../../src-vulpi/fonts/manifest.json'
+import { libraries as shippedLibraries } from '../../../src-vulpi/libs/manifest.json'
 import ShippedFonts from './ShippedFonts.vue'
 
 type HelpPage = 'general' | 'tips' | 'assets' | 'fonts' | 'apps' | 'providers' | 'support' | 'thanks'
@@ -151,7 +151,7 @@ const LIBRARY_SOURCES = Object.values(shippedLibraries).map((library) => ({
   bundled: 'bundled' in library ? library.bundled : [],
 }))
 
-// The built-in apps (src-tauri/builtin-apps/), as the Apps page lists
+// The built-in apps (src-vulpi/builtin-apps/), as the Apps page lists
 // them: the name, the call that runs it, and what it does. The list is
 // written here, as the frontend has no list of the folders of the bundle;
 // help.e2e.ts checks it against the folder. An app with no subcommand of

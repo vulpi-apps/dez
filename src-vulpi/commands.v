@@ -6,7 +6,6 @@ import net.http
 import os
 import sync
 import time
-import vulpi.capabilities
 import vulpi.ipc
 import vulpi.runtime
 import vulpi.webview
@@ -40,6 +39,23 @@ fn decode_json_map(payload string) !map[string]json2.Any {
 	}
 	doc := json2.decode[json2.Any](trimmed) or { return error('Invalid JSON IPC payload.') }
 	return doc.as_map()
+}
+
+pub fn decode_http_body_opt(m map[string]json2.Any) ?string {
+	if body_node := m['body'] {
+		match body_node {
+			json2.Null {}
+			map[string]json2.Any {
+				if b64 := body_node['base64'] {
+					return base64.decode(b64.str()).bytestr()
+				}
+			}
+			else {
+				return body_node.str()
+			}
+		}
+	}
+	return none
 }
 
 fn get_str_opt(m map[string]json2.Any, keys ...string) ?string {
@@ -274,25 +290,11 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	// --- HTTP Bridge (4 commands) ---
 	b.register_command('http_request', fn (msg ipc.Message) !string {
 		m := decode_json_map(msg.payload)!
-		mut body_opt := ?string(none)
-		if body_node := m['body'] {
-			match body_node {
-				json2.Null {}
-				map[string]json2.Any {
-					if b64 := body_node['base64'] {
-						body_opt = base64.decode(b64.str()).bytestr()
-					}
-				}
-				else {
-					body_opt = body_node.str()
-				}
-			}
-		}
 		inp := HttpRequestInput{
 			url:       get_req_str(m, 'url')!
 			method:    get_str_opt(m, 'method') or { 'GET' }
 			headers:   get_str_map(m, 'headers')
-			body:      body_opt
+			body:      decode_http_body_opt(m)
 			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
 			max_bytes: get_u64_opt(m, 'maxBytes', 'max_bytes')
 		}
@@ -309,7 +311,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			url:       get_req_str(m, 'url')!
 			method:    get_str_opt(m, 'method') or { 'GET' }
 			headers:   get_str_map(m, 'headers')
-			body:      get_str_opt(m, 'body')
+			body:      decode_http_body_opt(m)
 			timeout:   get_u64_opt(m, 'timeoutMs', 'timeout_ms', 'timeout')
 		}
 		spawn fn [mut bp, inp, channel_id] () {
@@ -334,7 +336,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			url:           get_req_str(m, 'url')!
 			method:        get_str_opt(m, 'method') or { 'GET' }
 			headers:       get_str_map(m, 'headers')
-			body:          get_str_opt(m, 'body')
+			body:          decode_http_body_opt(m)
 			root:          get_str_opt(m, 'root')
 			path:          get_str_opt(m, 'path')
 			save:          get_bool_opt(m, true, 'save')
@@ -497,12 +499,9 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		m := decode_json_map(msg.payload)!
 		dest := get_req_str(m, 'target', 'destPath', 'dest_path', 'destination')!
 		mut grants := bp.grants()
-		_ = grants.grant(capabilities.GrantRequest{
-			path:       dest
-			mode:       .write
-			persistent: false
-			webview_id: 'main'
-		}) or { capabilities.DynamicGrant{} }
+		if !os.is_abs_path(dest) || !grants.check(dest, .write, 'main') {
+			return error('Dez can export only to a file that the user picked in the save dialog')
+		}
 		if src := get_str_opt(m, 'source') {
 			export_file(src, dest)!
 		} else {
@@ -535,7 +534,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('is_window_visible', fn [mut bp] (_msg ipc.Message) !string {
-		win := bp.window_state(0)!
+		win := bp.window_state(1) or { bp.window_state(0)! }
 		return '${win.is_visible()}'
 	})
 
@@ -599,8 +598,17 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 			native_canvas:       get_bool_opt(m, false, 'nativeCanvas', 'native_canvas')
 			time_zone:           get_str_opt(m, 'timeZone', 'time_zone')
 		}
-		spawn fn [mut bp, run, channel_id] () {
-			run_bundled_tool(run, fn [mut bp, channel_id] (ev_json string) {
+		if was_recently_cancelled(run.run_id) {
+			spawn fn [mut bp, channel_id] () {
+				bp.emit_channel_data(0, channel_id, tool_event_end('cancelled', none)) or {}
+				bp.emit_channel_end(0, channel_id, '{}') or {}
+			}()
+			return 'null'
+		}
+		allow_system := os.getenv('VULPI_ALLOW_SYSTEM_TOOLS') == '1'
+		prep := prepare_tool_run(run, allow_system)!
+		spawn fn [mut bp, run, prep, channel_id] () {
+			run_prepared_tool(run, prep, fn [mut bp, channel_id] (ev_json string) {
 				bp.emit_channel_data(0, channel_id, ev_json) or {}
 			})
 			bp.emit_channel_end(0, channel_id, '{}') or {}
@@ -621,4 +629,103 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		write_bundled_tool_input(rid, data)!
 		return 'null'
 	})
+
+	b.register_command('opener.open_path', fn (msg ipc.Message) !string {
+		trimmed := msg.payload.trim_space()
+		mut target := trimmed
+		mut open_with := ''
+		if trimmed.starts_with('{') {
+			m := decode_json_map(trimmed)!
+			target = get_req_str(m, 'path')!
+			open_with = get_str_opt(m, 'open_with', 'openWith') or { '' }
+		}
+		dez_open_allowed_path(target, open_with)!
+		return json_quote(target)
+	})
+}
+
+fn is_single_allowed_child_dir(base string, parent_segs []string, norm string) bool {
+	mut parent := base
+	for s in parent_segs {
+		parent = os.join_path(parent, s)
+	}
+	prefix := parent.trim_right('/\\') + '/'
+	norm_slash := norm.replace('\\', '/')
+	prefix_slash := prefix.replace('\\', '/')
+	if !norm_slash.starts_with(prefix_slash) {
+		return false
+	}
+	seg := norm_slash[prefix_slash.len..]
+	if seg.len == 0 || seg.contains('/') || !is_app_file_segment(seg) {
+		return false
+	}
+	mut all_parts := parent_segs.clone()
+	all_parts << seg
+	if has_link_below(base, all_parts) or { return false } {
+		return false
+	}
+	return os.is_dir(norm)
+}
+
+pub fn check_allowed_open_path(raw string) !string {
+	cleaned := raw.trim_space()
+	if cleaned.len == 0 || cleaned.contains('\0') {
+		return error('Not allowed to open path ${raw}')
+	}
+	norm := cleaned.trim_right('/\\')
+	if norm.len == 0 {
+		return error('Not allowed to open path ${raw}')
+	}
+	app_dir := app_data_dir() or { return error('Not allowed to open path ${raw}') }
+	app_norm := app_dir.trim_right('/\\')
+	res_dir := resource_dir() or { '' }
+	res_norm := res_dir.trim_right('/\\')
+
+	mut allowed := norm == app_norm && os.is_dir(norm)
+	if !allowed {
+		allowed = is_single_allowed_child_dir(app_norm, ['apps'], norm)
+			|| is_single_allowed_child_dir(app_norm, ['work'], norm)
+	}
+	if !allowed && res_norm.len > 0 {
+		allowed = is_single_allowed_child_dir(res_norm, ['builtin-apps'], norm)
+	}
+	if !allowed {
+		return error('Not allowed to open path ${raw}')
+	}
+	return norm
+}
+
+fn dez_open_allowed_path(raw string, open_with string) ! {
+	target := check_allowed_open_path(raw)!
+	$if windows {
+		exe := if open_with.len > 0 { open_with } else { 'explorer.exe' }
+		mut proc := os.new_process(os.find_abs_path_of_executable(exe) or { exe })
+		proc.set_args([target])
+		proc.run()
+		proc.wait()
+	} $else $if macos {
+		mut args := []string{}
+		if open_with.len > 0 {
+			args << '-a'
+			args << open_with
+		}
+		args << target
+		mut proc := os.new_process('/usr/bin/open')
+		proc.set_args(args)
+		proc.run()
+		proc.wait()
+		if proc.code != 0 {
+			return error('Failed to open path ${target}: exit ${proc.code}')
+		}
+	} $else {
+		exe := if open_with.len > 0 { open_with } else { 'xdg-open' }
+		resolved := os.find_abs_path_of_executable(exe) or { exe }
+		mut proc := os.new_process(resolved)
+		proc.set_args([target])
+		proc.run()
+		proc.wait()
+		if proc.code != 0 {
+			return error('Failed to open path ${target}: exit ${proc.code}')
+		}
+	}
 }

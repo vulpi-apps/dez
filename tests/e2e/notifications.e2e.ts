@@ -81,28 +81,23 @@ async function waitForSoundEnd (browser: E2EBrowser): Promise<void> {
   await waitForValue(browser, 'sound paused', async () => (await soundState(browser)).paused, true)
 }
 
-// The alert rule reads the user idle time from the OS (src-tauri/src/idle.rs),
+// The alert rule reads the user idle time from the OS (`src-vulpi/idle.v`),
 // and WebDriver input does not reset it, so the real reading passes 1 minute
-// during a run. The page cannot replace Tauri's `invoke` (a read-only
-// property), but on Linux Tauri sends each command as a `fetch` of
-// `ipc://localhost/<command>` (scripts/ipc-protocol.js in the tauri crate),
-// and `window.fetch` can be wrapped. The wrapper answers `user_idle_ms` with
-// `idleMs` (null: no idle source), as Tauri does, and counts the reads.
+// during a run. Overwrite the `dez.native/userIdleMs` SBP selector so tests
+// control the reported idle time and count reads deterministically.
 async function setUserIdleMs (browser: E2EBrowser, idleMs: number | null): Promise<void> {
   await browser.execute((value: number | null) => {
     Reflect.set(window, '__e2eIdleMs', value)
     Reflect.set(window, '__e2eIdleReads', 0)
-    if (Reflect.get(window, '__e2eFetchWrapped')) return
-    Reflect.set(window, '__e2eFetchWrapped', true)
-    const originalFetch = window.fetch
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url !== 'ipc://localhost/user_idle_ms') return originalFetch(input, init)
-      Reflect.set(window, '__e2eIdleReads', (Reflect.get(window, '__e2eIdleReads') as number) + 1)
-      return new Response(JSON.stringify(Reflect.get(window, '__e2eIdleMs')), {
-        headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
-      })
-    }
+    if (Reflect.get(window, '__e2eIdleWrapped')) return
+    Reflect.set(window, '__e2eIdleWrapped', true)
+    const sbp = Reflect.get(window, 'sbp') as (selector: string, ...args: unknown[]) => unknown
+    sbp('sbp/selectors/overwrite', {
+      'dez.native/userIdleMs': async (): Promise<number | null> => {
+        Reflect.set(window, '__e2eIdleReads', (Reflect.get(window, '__e2eIdleReads') as number) + 1)
+        return Reflect.get(window, '__e2eIdleMs') as number | null
+      },
+    })
   }, idleMs)
 }
 
@@ -333,15 +328,16 @@ describe('reply-end alerts', () => {
     return newNotifications()
   }
 
-  // Calls `plugin:window|is_focused` for the main window; the capability
-  // file allows it.
+  // Calls `window.is_focused` for the main window; the capability file allows it.
   async function windowIsFocused (): Promise<boolean> {
     return await browser.execute(async () => {
-      const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+      const vulpi = Reflect.get(window, '__vulpi__') as {
         invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
       }
-      return internals.invoke('plugin:window|is_focused', { label: 'main' })
-    }) === true
+      const raw = await vulpi.invoke('window.is_focused', { window_id: 0 })
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+      return parsed === true
+    })
   }
 
   // Sends `question` in a new tab, opens another tab, and returns the first

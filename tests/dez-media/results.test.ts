@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resultJson, roundTo, workFile } from '../../src-tauri/libs/dez-media/results.js'
+import { resultJson, roundTo, workFile } from '../../src-vulpi/libs/dez-media/results.js'
 import { appsPath } from '../../src/model/tools/appsTool'
 import { CONVERSATION_ID, JOINED_WORK_FOLDER } from '../../src/model/tools/testing'
 

@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { FrameWriter } from '../../src-tauri/libs/dez-media/frames.js'
+import { FrameWriter } from '../../src-vulpi/libs/dez-media/frames.js'
 import { APP_RUN_MAX_FRAMES, FRAMES_MAX_FPS, FRAMES_MAX_SIDE, FRAMES_MIN_FPS } from '../../src/model/tools/appsTool'
 import { checkedSequence } from '../../src/model/tools/frameSequences'
 import { folderTree, PNG_BYTES } from '../../src/model/tools/testing'

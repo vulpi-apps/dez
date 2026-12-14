@@ -1,7 +1,7 @@
 # Gets the programs that Dez ships (ffmpeg, ffprobe, Deno) and the native
 # file of skia-canvas for one build target. They are not in Git:
 # scripts/fetch-programs.js downloads each one from the URL that
-# src-tauri/binaries/manifest.json or src-tauri/libs/manifest.json pins for
+# src-vulpi/binaries/manifest.json or src-vulpi/libs/manifest.json pins for
 # it, and takes only a file with the pinned size and SHA-256. Run it after
 # the checkout and the Node setup; the script needs no npm package.
 #
@@ -24,14 +24,14 @@ name: Fetch the bundled programs of one platform
 description: >-
   Gets the ffmpeg, ffprobe, and Deno programs and the native file of
   skia-canvas of one build target, checked against
-  src-tauri/binaries/manifest.json and src-tauri/libs/manifest.json, with a
+  src-vulpi/binaries/manifest.json and src-vulpi/libs/manifest.json, with a
   cache of the files.
 
 inputs:
   target:
     description: >-
-      The Rust target triple of the build, as in the file names of
-      src-tauri/binaries/ (for example x86_64-unknown-linux-gnu).
+      The target triple of the build, as in the file names of
+      src-vulpi/binaries/ (for example x86_64-unknown-linux-gnu).
     required: true
 
 runs:
@@ -43,9 +43,9 @@ runs:
       uses: actions/cache@v6
       with:
         path: |
-          src-tauri/binaries/dez-*-${{ inputs.target }}
-          src-tauri/libs/skia-canvas/lib/skia.node
-        key: bundled-programs-${{ inputs.target }}-${{ hashFiles('src-tauri/binaries/manifest.json', 'src-tauri/libs/manifest.json') }}
+          src-vulpi/binaries/dez-*-${{ inputs.target }}
+          src-vulpi/libs/skia-canvas/lib/skia.node
+        key: bundled-programs-${{ inputs.target }}-${{ hashFiles('src-vulpi/binaries/manifest.json', 'src-vulpi/libs/manifest.json') }}
 
     - name: Fetch bundled programs
       shell: bash

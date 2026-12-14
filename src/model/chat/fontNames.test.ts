@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { fontNameFacts, MAX_FONT_NAME_LENGTH, type FontNameFacts } from './fontNames'
 import { fontFile, fontHeader, type FontNameRecord } from './testing'
 
-// A font that Dez ships (src-tauri/fonts/, Git LFS).
+// A font that Dez ships (src-vulpi/fonts/, Git LFS).
 function shippedFont(file: string): Uint8Array {
-  return new Uint8Array(readFileSync(new URL(`../../../src-tauri/fonts/${file}`, import.meta.url)))
+  return new Uint8Array(readFileSync(new URL(`../../../src-vulpi/fonts/${file}`, import.meta.url)))
 }
 
 // The full name of a font file with these name records.

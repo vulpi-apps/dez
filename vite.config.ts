@@ -2,10 +2,11 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import { vulpiVitePlugin } from "@vulpi-apps/vite-plugin";
 import pkg from "./package.json";
 
 // @ts-expect-error process is a nodejs global
-const host = process.env.TAURI_DEV_HOST;
+const host = process.env.VULPI_DEV_HOST;
 
 // The video.js custom elements in the template of
 // src/view/media/MediaPlayer.vue. Vue must take each as a native element,
@@ -42,38 +43,39 @@ export default defineConfig(async () => ({
         },
       },
     }),
+    vulpiVitePlugin(),
   ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
 
-  // The unit tests run the built-in apps (src-tauri/builtin-apps/) and Wanim,
+  // The unit tests run the built-in apps (src-vulpi/builtin-apps/) and Wanim,
   // which import the libraries by the names that the import map of a Deno
-  // run gives (src-tauri/libs/import_map.json). Each `find` is an exact
+  // run gives (src-vulpi/libs/import_map.json). Each `find` is an exact
   // regex: a string `find` also takes each `name/…` import and keeps its
   // rest, so `dez-media/canvas` would become `…/mod.js/canvas`.
   test: {
     alias: [
-      { find: /^dez-media$/, replacement: fileURLToPath(new URL("./src-tauri/libs/dez-media/mod.js", import.meta.url)) },
-      { find: /^dez-media\/(canvas|frames|scene)$/, replacement: fileURLToPath(new URL("./src-tauri/libs/dez-media/$1.js", import.meta.url)) },
-      { find: /^(wanim|@wanimjs\/wanim)$/, replacement: fileURLToPath(new URL("./src-tauri/libs/wanim/dist/index.js", import.meta.url)) },
-      { find: /^numpy-ts$/, replacement: fileURLToPath(new URL("./src-tauri/libs/numpy-ts/dist/esm/index.js", import.meta.url)) },
-      { find: /^opentype\.js$/, replacement: fileURLToPath(new URL("./src-tauri/libs/opentype.js/dist/opentype.mjs", import.meta.url)) },
+      { find: /^dez-media$/, replacement: fileURLToPath(new URL("./src-vulpi/libs/dez-media/mod.js", import.meta.url)) },
+      { find: /^dez-media\/(canvas|frames|scene)$/, replacement: fileURLToPath(new URL("./src-vulpi/libs/dez-media/$1.js", import.meta.url)) },
+      { find: /^(wanim|@wanimjs\/wanim)$/, replacement: fileURLToPath(new URL("./src-vulpi/libs/wanim/dist/index.js", import.meta.url)) },
+      { find: /^numpy-ts$/, replacement: fileURLToPath(new URL("./src-vulpi/libs/numpy-ts/dist/esm/index.js", import.meta.url)) },
+      { find: /^opentype\.js$/, replacement: fileURLToPath(new URL("./src-vulpi/libs/opentype.js/dist/opentype.mjs", import.meta.url)) },
       // Dez ships no dist/mobject/text/mathjax_runtime.js of Wanim: the
       // import map gives the module of Wanim's browser build in its place,
       // and only Wanim's mathjax.js imports a module of this name.
       {
         find: /^\.\/mathjax_runtime\.js$/,
-        replacement: fileURLToPath(new URL("./src-tauri/libs/wanim/browser/chunks/mathjax_runtime-GZBE47EN.js", import.meta.url)),
+        replacement: fileURLToPath(new URL("./src-vulpi/libs/wanim/browser/chunks/mathjax_runtime-GZBE47EN.js", import.meta.url)),
       },
     ],
   },
 
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
+  // Vite options tailored for Vulpi development and only applied in `vulpi dev` or `vulpi build`
   //
-  // 1. prevent Vite from obscuring rust errors
+  // 1. prevent Vite from obscuring V errors
   clearScreen: false,
-  // 2. tauri expects a fixed port (devUrl in src-tauri/tauri.conf.json), fail if that port is not available
+  // 2. vulpi expects a fixed port (devUrl in vulpi.config.json), fail if that port is not available
   server: {
     port: 1420,
     strictPort: true,
@@ -86,8 +88,8 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. tell Vite to ignore watching `src-vulpi`
+      ignored: ["**/src-vulpi/**"],
     },
   },
 }));

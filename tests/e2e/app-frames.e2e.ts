@@ -182,7 +182,7 @@ const NO_PLACE: readonly Probe[] = [
   ['the selectors of Dez', '() => typeof parent.sbp', 'threw SecurityError'],
   ['the URL of Dez', '() => top.location.href', 'threw SecurityError'],
   ['a new window', "() => window.open('about:blank')", 'null'],
-  ['the page script of Tauri', '() => typeof window.__TAURI_INTERNALS__', 'undefined'],
+  ['the page script of Vulpi', '() => typeof window.__vulpi__', 'undefined'],
   // WebKitGTK has no WebRTC. A version that has it fails here: the audit
   // then needs a try that sends data with it.
   ['WebRTC', '() => typeof RTCPeerConnection', 'undefined'],
@@ -249,8 +249,8 @@ const scriptTry = (url: string, flag: string): string =>
   `() => loadElement('script', { src: ${url} }).then((event) => event + '; the script ' + (window.${flag} ? 'ran' : 'did not run'))`
 
 // The places that a page must not read: the files of the computer through
-// the asset protocol of Dez and through `file:`, Dez's own page, Tauri's
-// IPC scheme, and the files of another app.
+// the asset protocol of Dez and through `file:`, Dez's own page, and the
+// files of another app.
 const OTHER_PLACES: readonly ControlledProbe[] = [
   ['a fetch of an asset: URL', '() => fetch(config.asset.text).then((response) => response.text())', 'threw TypeError', PRIVATE],
   ['a fetch of an asset: URL with no CORS', "() => fetch(config.asset.text, { mode: 'no-cors' }).then((response) => response.type)", 'threw TypeError', 'opaque'],
@@ -259,8 +259,7 @@ const OTHER_PLACES: readonly ControlledProbe[] = [
   ['a frame with an asset: page', "() => new Promise((resolve) => { addEventListener('message', () => resolve('the page ran')); loadElement('iframe', { src: config.asset.page }) })", 'no answer', null],
   ['a fetch of a file: URL', "() => fetch('file:///etc/hostname').then((response) => response.text())", 'threw TypeError', null],
   ['an image from a file: URL', "() => loadElement('img', { src: 'file://' + config.imageFile })", 'error', null],
-  ["a fetch of Dez's own page", "() => fetch('tauri://localhost/index.html').then((response) => response.status)", 'threw TypeError', '200'],
-  ["a fetch of Tauri's IPC scheme", "() => fetch('ipc://localhost/get_app_dir', { method: 'POST', body: '{}' }).then((response) => 'an answer')", 'threw TypeError', 'an answer'],
+  ["a fetch of Dez's own page", "() => fetch('vulpi://app/index.html').then((response) => response.status)", 'threw TypeError', '200'],
   ['a fetch of a file of another app', "() => fetch('dezapp://localhost/other/secret.txt').then((response) => response.text())", 'threw TypeError', PRIVATE],
   ['a script of another app', scriptTry("'dezapp://localhost/other/secret.js'", 'otherScript'), 'error; the script did not run', 'load; the script ran'],
   ['an image of another app', "() => loadElement('img', { src: 'dezapp://localhost/other/dot.svg' })", 'error', 'load'],
@@ -315,7 +314,6 @@ const MOVES: Readonly<Record<string, string>> = {
   'a Blob page': "location.href = URL.createObjectURL(new Blob([config.newPage], { type: 'text/html' }))",
   'an asset: page': 'location.href = config.assetPage',
   'a file: URL': "location.href = 'file:///etc/hostname'",
-  "Tauri's IPC scheme": "location.href = 'ipc://localhost/get_app_dir'",
 }
 
 // The moves that the guard allows, as the control: the same code with a
@@ -348,7 +346,7 @@ const form = (method, frame) => {
 }
 const moves = {
 ${Object.entries({ ...MOVES, ...OWN_MOVES }).map(([name, code]) => `  ${JSON.stringify(name)}: () => { ${code} },`).join('\n')}
-  ${JSON.stringify(MOVE_TO_DEZ)}: () => { location.href = 'tauri://localhost/index.html' },
+  ${JSON.stringify(MOVE_TO_DEZ)}: () => { location.href = 'vulpi://app/index.html' },
 }
 report('started', location.pathname)
 outcome(moves[config.move]).then((moved) => {
@@ -357,33 +355,31 @@ outcome(moves[config.move]).then((moved) => {
 })
 `
 
-// The script of the page that posts to Tauri's IPC handler: each text of
-// `config.posts`, in their order. Before them, with `config.fetchKey`, a
-// `fetch` of Tauri's IPC scheme that would delete `config.fetchFile`.
+// The script of the page that posts to Vulpi's native WebKit message handler:
+// each text of `config.posts`, in their order.
 const IPC_SCRIPT = `;(async () => {
-  if (config.fetchKey) {
-    report('fetch', await outcome(() => fetch('ipc://localhost/delete_app_file', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Tauri-Callback': '1', 'Tauri-Error': '2', 'Tauri-Invoke-Key': config.fetchKey },
-      body: JSON.stringify({ root: 'app', path: config.fetchFile, folder: false }),
-    }).then((response) => 'an answer')))
-  }
-  report('handler', typeof window.webkit.messageHandlers.ipc.postMessage)
-  for (const text of config.posts) window.webkit.messageHandlers.ipc.postMessage(text)
+  const webkitObj = Reflect.get(window, 'webkit')
+  const handler = webkitObj && webkitObj.messageHandlers && webkitObj.messageHandlers.vulpi
+  report('handler', handler ? typeof handler.postMessage : 'undefined')
+  for (const text of config.posts) handler.postMessage(text)
   report('posted', config.posts.length)
 })()
 `
 
-/** The message that Tauri's page script posts for the command that
- *  deletes the file `file` of the app root, with the invoke key `key`
- *  (none for `null`). */
-function deleteMessage (file: string, key: string | null): string {
+/** The bridge envelope/message that posts for `delete_app_file`, optionally
+ *  wrapped with a forged token `token`. */
+function deleteMessage (file: string, token: string | null): string {
+  const inner = JSON.stringify({
+    id: `probe-${file}`,
+    command: 'delete_app_file',
+    payload: JSON.stringify({ root: 'app', path: file, folder: false }),
+  })
+  if (token === null) return inner
   return JSON.stringify({
-    cmd: 'delete_app_file',
-    callback: 1,
-    error: 2,
-    payload: { root: 'app', path: file, folder: false },
-    ...(key === null ? {} : { __TAURI_INVOKE_KEY__: key }),
+    __vulpi_t: token,
+    __vulpi_top: true,
+    __vulpi_u: 'vulpi://app/index.html',
+    __vulpi_m: inner,
   })
 }
 
@@ -587,61 +583,49 @@ describe('app frames audit', () => {
     await expectNothingReachedTheServer()
 
     // The guard gets only the URL of a move, so a frame can go to Dez's
-    // own page. The page that it gets there has no Tauri in it, and no
-    // origin.
+    // own page. The page that it gets there has no Vulpi bridge in it, and
+    // no origin.
     await openAppFrame(browser, 'to-dez', appFrameUrl('moves', config(MOVE_TO_DEZ)))
     await waitForValue(browser, "the frame that went to Dez's own page", () => inAppFrame(browser, 'to-dez', () => browser.execute(() => ({
       url: location.href,
       origin: self.origin,
-      tauri: typeof Reflect.get(window, '__TAURI_INTERNALS__'),
-    }))), { url: 'tauri://localhost/index.html', origin: 'null', tauri: 'undefined' })
+      vulpi: typeof Reflect.get(window, '__vulpi__'),
+    }))), { url: 'vulpi://app/index.html', origin: 'null', vulpi: 'undefined' })
     await closeAppFrame(browser, 'to-dez')
   })
 
-  it('runs no command for a post of a frame that has no invoke key', async () => {
+  it('runs no command for a post of a frame that has no frame token', async () => {
     const canary = (name: string): string => appFilePath(app.home, name)
-    const files = ['ipc-no-key.txt', 'ipc-wrong-key.txt', 'ipc-fetch.txt', 'ipc-real-key.txt']
+    const files = ['ipc-no-token.txt', 'ipc-wrong-token.txt', 'ipc-real-top.txt']
     for (const file of files) await writeTestFile(canary(file), Buffer.from('still here\n'))
 
     await openAppFrame(browser, 'ipc', appFrameUrl('ipc', {
-      posts: [deleteMessage('ipc-no-key.txt', null), deleteMessage('ipc-wrong-key.txt', 'wrong'), '{not JSON'],
+      posts: [deleteMessage('ipc-no-token.txt', null), deleteMessage('ipc-wrong-token.txt', 'wrong'), '{not JSON'],
     }))
-    // A frame has the handler, so only the key keeps a command from it.
+    // A frame has the handler, so only the per-view frame token & origin
+    // check keeps a command from running in it.
     expect(await frameReport(browser, 'ipc', 'handler')).toBe('function')
     expect(await frameReport(browser, 'ipc', 'posted')).toBe(3)
 
-    // The control. The key goes with each IPC request of Dez's page; a
-    // frame cannot read it, so the spec gives it to this frame. A `fetch`
-    // of the IPC scheme stays shut by the policy also with the key. The
-    // same post as above, now with the key, runs its command. It is the
-    // last post, so its command also tells that the handler is through
-    // with the posts before it.
-    const key = await browser.execute(async () => {
-      const realFetch = window.fetch
-      let seen = ''
-      window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-        seen = new Headers(init?.headers).get('Tauri-Invoke-Key') ?? seen
-        return realFetch.call(window, input, init)
+    // The control: on Dez's own page, the sealed postMessage descriptor is
+    // non-writable/non-configurable so the private token cannot be intercepted,
+    // and calling `delete_app_file` via `window.__vulpi__.invoke` succeeds.
+    const sealed = await browser.execute(async () => {
+      const webkitObj = Reflect.get(window, 'webkit') as { messageHandlers: { vulpi: Record<string, unknown> } }
+      const desc = Object.getOwnPropertyDescriptor(webkitObj.messageHandlers.vulpi, 'postMessage')
+      const vulpi = Reflect.get(window, '__vulpi__') as {
+        invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
       }
-      try {
-        const sbp = Reflect.get(window, 'sbp') as (selector: string, ...args: unknown[]) => Promise<unknown>
-        await sbp('dez.native/getAppDir')
-      } finally {
-        window.fetch = realFetch
+      await vulpi.invoke('delete_app_file', { root: 'app', path: 'ipc-real-top.txt', folder: false })
+      return {
+        writable: desc?.writable ?? true,
+        configurable: desc?.configurable ?? true,
       }
-      return seen
     })
-    expect(key).not.toBe('')
-    await openAppFrame(browser, 'ipc-with-key', appFrameUrl('ipc', {
-      fetchKey: key,
-      fetchFile: 'ipc-fetch.txt',
-      posts: [deleteMessage('ipc-real-key.txt', key)],
-    }))
-    expect(await frameReport(browser, 'ipc-with-key', 'fetch')).toBe('threw TypeError')
-    await waitForValue(browser, 'the file of the post with the key', async () => fs.existsSync(canary('ipc-real-key.txt')), false)
-    expect(files.filter((file) => fs.existsSync(canary(file)))).toEqual(['ipc-no-key.txt', 'ipc-wrong-key.txt', 'ipc-fetch.txt'])
+    expect(sealed).toEqual({ writable: false, configurable: false })
+    await waitForValue(browser, 'the file deleted from Dez top frame', async () => fs.existsSync(canary('ipc-real-top.txt')), false)
+    expect(files.filter((file) => fs.existsSync(canary(file)))).toEqual(['ipc-no-token.txt', 'ipc-wrong-token.txt'])
     await closeAppFrame(browser, 'ipc')
-    await closeAppFrame(browser, 'ipc-with-key')
   })
 
   it('serves only the files of an app, and only for a read', async () => {
@@ -679,7 +663,7 @@ describe('app frames audit', () => {
 
   it('serves the shipped libraries in the folder of each app, and only for a read', async () => {
     const library = 'fft.js/lib/fft.esm.js'
-    const shipped = fs.readFileSync(new URL(`../../src-tauri/libs/${library}`, import.meta.url), 'utf8')
+    const shipped = fs.readFileSync(new URL(`../../src-vulpi/libs/${library}`, import.meta.url), 'utf8')
     expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`)).toEqual(['200', 'text/javascript; charset=utf-8', shipped])
 
     // The resource folder of the debug build has the fonts next to the
@@ -711,6 +695,6 @@ describe('app frames audit', () => {
       page: `${location.protocol}//${location.host}${location.pathname}`,
       tabBar: document.querySelector('header.tab-bar') !== null,
       frames: document.querySelectorAll('iframe').length,
-    }))).toEqual({ page: 'tauri://localhost/', tabBar: true, frames: 0 })
+    }))).toEqual({ page: 'vulpi://app/index.html', tabBar: true, frames: 0 })
   })
 })

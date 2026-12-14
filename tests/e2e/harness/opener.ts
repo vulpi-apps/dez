@@ -38,14 +38,14 @@ export async function fakeOpener (): Promise<FakeOpener> {
  *  null when the plugin opened the path. */
 export async function openPathError (browser: E2EBrowser, target: string): Promise<string | null> {
   return browser.execute(async (wanted: string) => {
-    const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+    const vulpi = Reflect.get(window, '__vulpi__') as {
       invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
     }
     try {
-      await internals.invoke('plugin:opener|open_path', { path: wanted })
+      await vulpi.invoke('opener.open_path', { path: wanted })
       return null
     } catch (error) {
-      return String(error)
+      return error instanceof Error ? error.message : String(error)
     }
   }, target)
 }

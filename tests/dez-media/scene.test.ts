@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Scene } from 'wanim'
-import { renderScene } from '../../src-tauri/libs/dez-media/scene.js'
+import { renderScene } from '../../src-vulpi/libs/dez-media/scene.js'
 
 // skia-canvas loads a native file, which only a Deno run of Dez has, and
 // Wanim draws with it (the e2e specs render real scenes). Here each scene

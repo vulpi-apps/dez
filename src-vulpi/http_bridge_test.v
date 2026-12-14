@@ -3,6 +3,7 @@ module main
 import net
 import os
 import sync
+import time
 
 fn setup_test_http_env(tag string) string {
 	tmp := os.join_path(os.temp_dir(), 'dez_http_test_${tag}_${os.getpid()}')
@@ -179,4 +180,101 @@ fn test_download_app_file_rules() {
 		save: true
 	}) or { res_fail = true }
 	assert res_fail
+}
+
+fn test_download_no_default_user_agent_and_immediate_cancel() {
+	tmp := setup_test_http_env('dlcancel')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/slow.mp4'
+
+	spawn fn (mut l net.TcpListener) {
+		mut conn := l.accept() or { return }
+		defer { conn.close() or {} }
+		mut buf := []u8{len: 4096}
+		n := conn.read(mut buf) or { return }
+		req_str := buf[..n].bytestr().to_lower()
+		assert !req_str.contains('user-agent:')
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial') or {}
+		// Hold socket open until client cancels and closes it.
+		for {
+			mut tmp_buf := []u8{len: 64}
+			rn := conn.read(mut tmp_buf) or { break }
+			if rn <= 0 {
+				break
+			}
+		}
+	}(mut listener)
+
+	spawn fn () {
+		for i := 0; i < 100; i++ {
+			if cancel_http_stream('dl-cancel-1') {
+				return
+			}
+			time.sleep(10 * time.millisecond)
+		}
+	}()
+
+	mut cancelled := false
+	download_app_file(HttpDownloadInput{
+		request_id: 'dl-cancel-1'
+		url:        url
+		root:       'cache'
+		path:       'media/part.mp4'
+		save:       true
+		timeout:    5000
+	}) or {
+		cancelled = err.msg().contains('cancelled')
+	}
+	assert cancelled
+}
+
+fn test_http_stream_large_chunked_response() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/large-stream'
+
+	mut cap := unsafe { g_test_stream_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	// > 8192-byte SSE frame (~9.3 KiB), matching js-eval-sandbox first reply.
+	big_body := 'data: {"text":"' + 'x'.repeat(9200) + '"}\n\n'
+	chunk_hdr := '${big_body.len:x}\r\n'
+	done_chunk := 'data: [DONE]\n\n'
+	done_hdr := '${done_chunk.len:x}\r\n'
+
+	spawn fn [mut listener, chunk_hdr, big_body, done_hdr, done_chunk] () {
+		mut conn := listener.accept() or { return }
+		defer { conn.close() or {} }
+		mut buf := []u8{len: 4096}
+		_ = conn.read(mut buf) or { 0 }
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n') or {}
+		time.sleep(5 * time.millisecond)
+		conn.write_string(chunk_hdr) or {}
+		conn.write_string(big_body[..4000]) or {}
+		time.sleep(5 * time.millisecond)
+		conn.write_string(big_body[4000..]) or {}
+		conn.write_string('\r\n') or {}
+		conn.write_string('${done_hdr}${done_chunk}\r\n0\r\n\r\n') or {}
+	}()
+
+	run_http_stream(HttpStreamInput{
+		stream_id: 's-large'
+		url:       url
+		method:    'POST'
+		body:      '{}'
+	}, capture_stream_ev)
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	assert evs.len >= 3
+	assert !evs.any(it.contains('"kind":"Error"')), 'unexpected stream error: ${evs}'
+	assert evs[evs.len - 1] == '{"kind":"Done"}'
 }

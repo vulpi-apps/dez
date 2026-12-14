@@ -19,27 +19,25 @@ import {
   zipMember
 } from './bundled-programs.js';
 
-// Gets the programs that Dez ships (`bundle.externalBin` of
-// tauri.conf.json) for one build target: downloads each one from the URL
-// that src-tauri/binaries/manifest.json pins for it into src-tauri/binaries/,
+// Gets the programs that Dez ships (`bundle.external_bins` of
+// vulpi.config.json) for one build target: downloads each one from the URL
+// that src-vulpi/binaries/manifest.json pins for it into src-vulpi/binaries/,
 // and takes it only when it has the size and the SHA-256 of its pin. The
-// native files of the shipped libraries (src-tauri/libs/manifest.json) come
+// native files of the shipped libraries (src-vulpi/libs/manifest.json) come
 // the same way, into their library folders. A file that is there and
 // matches its pin is not downloaded again, so a second run uses no network.
 //
 // Why: the programs and the native files are not in Git
-// (src-tauri/.gitignore), so a new clone has none. `npm run tauri` and the
-// `build:*` scripts (package.json) run this script first. src-tauri/build.rs
-// checks the same pins in every build, but it downloads nothing: a bare
-// `cargo` build of a clone with no programs stops with a text that names
-// this script.
+// (src-vulpi/.gitignore), so a new clone has none. `npm run vulpi` and the
+// `build:*` scripts (package.json) run this script first. src-vulpi/manifest_check.v
+// checks the same pins.
 //
 // The script uses only Node built-ins, so it runs before `npm ci`.
 
-const CONFIG_NAME = 'src-tauri/tauri.conf.json';
+const CONFIG_NAME = 'vulpi.config.json';
 
 const USAGE = `Download the programs that Dez ships, and the native files of its libraries,
-for one build target into src-tauri/binaries/ and src-tauri/libs/.
+for one build target into src-vulpi/binaries/ and src-vulpi/libs/.
 
 Usage:
   node scripts/fetch-programs.js [--target <target triple>]
@@ -61,19 +59,20 @@ export function parseArgs(args) {
   throw new Error(`Expected no argument or --target <target triple>, got: ${args.join(' ')}`);
 }
 
-// The names of the programs that Dez ships, from the Tauri config. The rule
-// is the one of `bundled_tools` in src-tauri/build.rs: each entry of
-// `bundle.externalBin` is `binaries/<name>`.
+// The names of the programs that Dez ships, from vulpi.config.json. Each
+// entry of `bundle.external_bins` is `src-vulpi/binaries/<name>`.
 export function programNames(config) {
-  const entries = config?.bundle?.externalBin;
+  const entries = config?.bundle?.external_bins;
   if (!Array.isArray(entries)) {
-    throw new Error(`${CONFIG_NAME} has no \`bundle.externalBin\` list.`);
+    throw new Error(`${CONFIG_NAME} has no \`bundle.external_bins\` list.`);
   }
   return entries.map(entry => {
-    const name = typeof entry === 'string' && entry.startsWith('binaries/') ? entry.slice('binaries/'.length) : '';
+    const name = typeof entry === 'string' && entry.startsWith('src-vulpi/binaries/')
+      ? entry.slice('src-vulpi/binaries/'.length)
+      : '';
     if (name === '' || name.includes('/')) {
       throw new Error(
-        `${CONFIG_NAME}: each entry of \`bundle.externalBin\` must be "binaries/<name>", and one is ${JSON.stringify(entry)}.`
+        `${CONFIG_NAME}: each entry of \`bundle.external_bins\` must be "src-vulpi/binaries/<name>", and one is ${JSON.stringify(entry)}.`
       );
     }
     return name;
@@ -111,7 +110,7 @@ export function pinnedPrograms(manifest, names, target) {
 }
 
 // The native files of the libraries for a build target: for each library
-// with a native file, its path in src-tauri/libs/ (`name`) and its pin of
+// with a native file, its path in src-vulpi/libs/ (`name`) and its pin of
 // the libs manifest. A native file comes in an npm package, a `.tar.gz`
 // file: `url` is that file, `tgz.size` and `tgz.sha256` are its pin, and
 // `tgz.member` is the name of the native file in it. `size` and `sha256`
@@ -211,7 +210,7 @@ async function main(args) {
 
   try {
     const manifest = readJson(join(BINARIES_DIR, 'manifest.json'));
-    const config = readJson(join(BINARIES_DIR, '..', 'tauri.conf.json'));
+    const config = readJson(join(BINARIES_DIR, '..', '..', 'vulpi.config.json'));
     const programs = pinnedPrograms(manifest, programNames(config), target);
     const nativeFiles = pinnedNativeFiles(readJson(join(LIBS_DIR, 'manifest.json')), target);
     let downloaded = 0;
@@ -219,7 +218,7 @@ async function main(args) {
       const options = { mode: PROGRAM_MODE, downloadParent: BINARIES_DIR, pinnedBy: MANIFEST_NAME };
       if (await fetchPinnedFile(join(BINARIES_DIR, program.name), program, options)) downloaded++;
     }
-    // The temp folder of a download is in src-tauri/binaries/, which Git
+    // The temp folder of a download is in src-vulpi/binaries/, which Git
     // ignores, never in a library folder, which is in Git.
     for (const file of nativeFiles) {
       const options = { mode: NATIVE_MODE, downloadParent: BINARIES_DIR, pinnedBy: LIBS_MANIFEST_NAME };

@@ -27,7 +27,7 @@ function glyphBoxes(formula: MathTex): Box[] {
 
 beforeAll(async () => {
   configure_fonts(SHIPPED_FONTS.map(({ file, family, weight, display }) => ({
-    path: fileURLToPath(new URL(`../../src-tauri/fonts/${file}`, import.meta.url)),
+    path: fileURLToPath(new URL(`../../src-vulpi/fonts/${file}`, import.meta.url)),
     family,
     weight,
     fallback: !display,

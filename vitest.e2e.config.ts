@@ -1,7 +1,6 @@
 /*
-E2E UI tests: `npm run test:e2e`. Linux only. They need `tauri-driver`,
-`WebKitWebDriver`, and the debug app binary (see `resolveBinary` in
-tests/e2e/harness/app.ts). `npm run build` does not type-check tests/e2e;
+E2E UI tests: `npm run test:e2e`. Linux only. They need `WebKitWebDriver`,
+and the debug app binary (see `resolveBinary` in tests/e2e/harness/app.ts). `npm run build` does not type-check tests/e2e;
 run `npm run typecheck:e2e`.
 
 No display server (e.g. an agent sandbox)
@@ -73,14 +72,14 @@ even when the app runs with `GDK_SCALE=2`, or its window goes off-screen.
 
 import { defineConfig } from "vitest/config";
 
-// E2E specs drive the real Tauri app over WebDriver; they live outside
+// E2E specs drive the real Vulpi app over WebDriver; they live outside
 // `src/` and use the `*.e2e.ts` suffix so the default unit-test include
 // pattern (`**/*.{test,spec}.*`) never collects them.
 export default defineConfig({
   test: {
     include: ["tests/e2e/**/*.e2e.ts"],
     // Binary resolution (and the opt-in DEZ_E2E_BUILD=1 build) happens in
-    // globalSetup: a cold debug tauri build takes minutes and would trip
+    // globalSetup: a cold debug vulpi build can take a while and would trip
     // hookTimeout if run inside a spec's beforeAll.
     globalSetup: ["tests/e2e/harness/globalSetup.ts"],
     // Launching the real app takes tens of seconds; unit-scale timeouts
@@ -88,7 +87,7 @@ export default defineConfig({
     testTimeout: 120_000,
     hookTimeout: 120_000,
     pool: "forks",
-    // One app instance per tauri-driver port/HOME at a time: parallel files
+    // One app instance per WebKitWebDriver port/HOME at a time: parallel files
     // would fight over the driver session. false forces maxWorkers to 1.
     fileParallelism: false,
   },

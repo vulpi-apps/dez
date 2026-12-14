@@ -2,14 +2,14 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import captions, { handles, jobBlocks, jobId, LIMIT, modelText, timesFile } from '../../src-tauri/builtin-apps/dez-captions/main'
+import captions, { handles, jobBlocks, jobId, LIMIT, modelText, timesFile } from '../../src-vulpi/builtin-apps/dez-captions/main'
 import { JOB_LIMIT_TEXT, jobStartedText, jobsWaitText, madeAssetText } from '../../src/model/tools/jobs'
 import { invocationTimesResult } from '../../src/model/tools/modelInvoke'
 import { withHandles } from '../../src/model/tools/toolBridge'
 import { SHIPPED_FONTS } from '../../src/model/tools/videoFonts'
 import { input, testRun, type TestInput, type TestRun } from './testing'
 
-const shippedFont = (file: string) => fileURLToPath(new URL(`../../src-tauri/fonts/${file}`, import.meta.url))
+const shippedFont = (file: string) => fileURLToPath(new URL(`../../src-vulpi/fonts/${file}`, import.meta.url))
 
 // dez-captions reads the result texts of the Dez tools that its code calls
 // with dez.sbp. Its readers must read the texts as Dez's writers make them.

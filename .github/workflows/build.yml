@@ -1,0 +1,126 @@
+name: Build & Test
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VJOBS: "1"
+
+jobs:
+  build:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+            v_cc: gcc
+          - os: macos-15
+            triple: aarch64-apple-darwin
+            v_cc: clang
+          - os: windows-2022
+            triple: ""
+            v_cc: gcc
+
+    steps:
+      - name: Fix Ubuntu runner CA root bundle
+        if: matrix.os == 'ubuntu-24.04'
+        uses: okTurtles/libcheloniajs/.github/actions/fix-ubuntu-ca-roots@main
+
+      - name: Disable Git autocrlf on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Pull Git LFS files
+        uses: ./.github/actions/pull-lfs-files
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Fetch bundled programs
+        if: matrix.triple != ''
+        uses: ./.github/actions/fetch-programs
+        with:
+          target: ${{ matrix.triple }}
+
+      - name: Install frontend dependencies
+        env:
+          NODE_OPTIONS: ${{ matrix.os == 'ubuntu-24.04' && '--use-openssl-ca' || '' }}
+        run: npm ci --min-release-age=0
+
+      - name: Build frontend (vue-tsc + Vite)
+        run: npm run build
+
+      - name: Run frontend unit tests (Vitest)
+        if: runner.os != 'Windows'
+        run: npm test -- --testTimeout=30000
+
+      - name: Type-check E2E harness
+        run: npm run typecheck:e2e
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 4446856e74ef128041009d756a0edbf8967a7130
+
+      - name: Install Vulpi module (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
+          rm -rf ~/.vmodules/vulpi
+          mkdir -p ~/.vmodules
+          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+
+      - name: Install Vulpi module (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vulpiTag = node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version"
+          $vmods = Join-Path $env:USERPROFILE '.vmodules'
+          New-Item -ItemType Directory -Force $vmods | Out-Null
+          $target = Join-Path $vmods 'vulpi'
+          if (Test-Path $target) { Remove-Item $target -Force -Recurse }
+          git clone --depth 1 --branch $vulpiTag https://github.com/vulpi-apps/vulpi.git $target
+
+      - name: Install Linux GUI & WebKitGTK dependencies
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            file \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            pkg-config
+
+      - name: Build release binary via Vulpi CLI
+        run: npx vulpi build --profile release
+
+      - name: Run V backend unit tests
+        if: runner.os != 'Windows'
+        run: v -cc ${{ matrix.v_cc }} test src-vulpi

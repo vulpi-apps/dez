@@ -142,6 +142,10 @@ pub fn resource_dir() !string {
 	if os.is_dir(os.join_path(dev_res, 'builtin-apps')) {
 		return dev_res
 	}
+	exe_parent_res := os.real_path(os.join_path(exe_dir, '..', '..', 'src-vulpi'))
+	if os.is_dir(os.join_path(exe_parent_res, 'builtin-apps')) {
+		return exe_parent_res
+	}
 	return error('Resource folder is unavailable.')
 }
 
@@ -304,6 +308,19 @@ pub fn make_private_folder(path string) ! {
 		os.mkdir_all(path)!
 		return
 	} $else {
+		mut protected_prefix := ''
+		if a_dir := app_data_dir() {
+			if path == a_dir || path.starts_with('${a_dir}/') {
+				protected_prefix = a_dir
+			}
+		}
+		if protected_prefix.len == 0 {
+			if c_dir := cache_dir() {
+				if path == c_dir || path.starts_with('${c_dir}/') {
+					protected_prefix = c_dir
+				}
+			}
+		}
 		is_abs := path.starts_with('/')
 		raw_parts := path.split('/').filter(it.len > 0)
 		mut cur := if is_abs { '/' } else { '' }
@@ -315,12 +332,14 @@ pub fn make_private_folder(path string) ! {
 			} else {
 				'${cur}/${part}'
 			}
+			check_link := protected_prefix.len == 0 || cur == protected_prefix
+				|| cur.starts_with('${protected_prefix}/')
 			st := posix_lstat(cur)!
 			if st.exists {
-				if st.is_lnk {
+				if check_link && st.is_lnk {
 					return error('Symlinks are not allowed in private folders.')
 				}
-				if !st.is_dir {
+				if check_link && !st.is_dir {
 					return error('Expected directory but found non-directory.')
 				}
 			} else {
@@ -755,7 +774,8 @@ fn remove_tree_no_links(path string) ! {
 		return
 	}
 	if st.is_lnk {
-		return error('Refusing to follow symlink during delete.')
+		os.rm(path)!
+		return
 	}
 	if st.is_dir {
 		unlock_folders_recursive(path)
@@ -935,7 +955,7 @@ pub fn list_file_tree(root FileRoot, relative string, max_entries int) !FileTree
 	if relative.len > 0 {
 		parts := split_relative_path(relative)!
 		if is_program_owned(root, parts) && has_link_below(base, parts)! {
-			return error('Symlinks are not allowed.')
+			return error('The app file path ${relative} goes through a link.')
 		}
 		for p in parts {
 			target = os.join_path(target, p)

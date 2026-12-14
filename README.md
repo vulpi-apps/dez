@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128.png" alt="Dez app icon" width="128" height="128">
+  <img src="src-vulpi/icons/128x128.png" alt="Dez app icon" width="128" height="128">
 </p>
 
 <h1 align="center">Dez - Plain text AI multimedia studio!</h1>
@@ -52,13 +52,26 @@ And so much more!
 
 https://github.com/user-attachments/assets/6980f983-bfcf-4146-9cfb-6658b37774d5
 
+# Build & Run
+
+Requires Node.js 24+, [V](https://vlang.io/), and platform WebView dependencies (`webkit2gtk-4.1` on Linux).
+
+```bash
+npm install
+npm run build        # Typecheck and bundle frontend
+npm test             # Run Vitest unit suite
+npm run vulpi -- dev # Launch desktop app in dev mode
+npm run build:app    # Build release binary via `vulpi build --profile release`
+```
+
 # Tech Stack
 
-- [Tauri v2](https://v2.tauri.app/) (Rust backend)
+- [Vulpi](https://github.com/vulpi-apps/vulpi) (V desktop backend, migrated from upstream [`taoeffect/dez`](https://github.com/taoeffect/dez))
 - [Vue 3](https://vuejs.org/) with `<script setup>` SFCs
 - TypeScript
 - Vite
 
-# License
+# Attribution & License
 
-AGPL-3.0. See [`LICENSE`](LICENSE) for license details.
+Forked from [`taoeffect/dez`](https://github.com/taoeffect/dez) with upstream attribution and git history preserved.
+Licensed under AGPL-3.0. See [`LICENSE`](LICENSE) for license details.

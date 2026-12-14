@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Compiles the Icon Composer document src-tauri/icons/Dez.icon into
-// src-tauri/icons/Assets.car (generated, gitignored). tauri.conf.json
-// `bundle.macOS.files` copies it to Contents/Resources, and
-// src-tauri/Info.plist names it with CFBundleIconName.
+// Compiles the Icon Composer document src-vulpi/icons/Dez.icon into
+// src-vulpi/icons/Assets.car (generated, gitignored). vulpi.config.json
+// `bundle` copies it to Contents/Resources, and
+// src-vulpi/Info.plist names it with CFBundleIconName.
 //
 // Why: macOS 26 draws a legacy .icns icon that is not a full-bleed square
 // (Dez's icon.icns is a rounded tile with transparent margins) scaled down on
@@ -25,10 +25,10 @@ import { fileURLToPath } from 'node:url';
 // https://www.hendrik-erz.de/post/supporting-liquid-glass-icons-in-apps-without-xcode
 // https://github.com/tauri-apps/tauri/pull/14671
 
-const iconsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri', 'icons');
+const iconsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-vulpi', 'icons');
 const outputCar = join(iconsDir, 'Assets.car');
 // actool names the icon in Assets.car after the `.icon` document. The
-// `--app-icon` value and CFBundleIconName in src-tauri/Info.plist must match.
+// `--app-icon` value and CFBundleIconName in src-vulpi/Info.plist must match.
 const iconName = 'Dez';
 // Dez ships for Apple Silicon only, so macOS 11 is the oldest system. A target
 // below 26 makes actool also store flat images of the icon for older macOS.

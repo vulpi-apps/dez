@@ -2,21 +2,20 @@ import { remote, type Browser } from 'webdriverio'
 
 export type E2EBrowser = Browser
 
-// tauri-driver's vendor capability is not part of webdriverio's typed
+// WebKitWebDriver's vendor capability is not part of webdriverio's typed
 // capability set. Typing it as an interface extension of the global
-// WebdriverIO.Capabilities lets us pass it through verbatim to the proxy,
-// which translates it into the native driver's webkitgtk:browserOptions.binary.
-interface TauriCapabilities extends WebdriverIO.Capabilities {
-  'tauri:options': {
-    application: string
+// WebdriverIO.Capabilities lets us pass webkitgtk:browserOptions.binary directly.
+interface WebKitGtkCapabilities extends WebdriverIO.Capabilities {
+  'webkitgtk:browserOptions': {
+    binary: string
   }
 }
 
 const SETTLED_SIZE_MS = 500
 
 /**
- * Open a WebDriver session against a running tauri-driver instance.
- * `'tauri:options'.application` tells tauri-driver which binary to launch.
+ * Open a WebDriver session against a running WebKitWebDriver instance.
+ * `'webkitgtk:browserOptions'.binary` tells WebKitWebDriver which binary to launch.
  * Do not add `browserName` — WebKitWebDriver rejects capability matching
  * when it is present.
  *
@@ -34,9 +33,9 @@ const SETTLED_SIZE_MS = 500
 export async function createSession (binary: string, port: number): Promise<E2EBrowser> {
   // Bound to a const so the vendor key survives assignability checking
   // against webdriverio's strict RequestedStandaloneCapabilities type.
-  const capabilities: TauriCapabilities = {
-    'tauri:options': {
-      application: binary
+  const capabilities: WebKitGtkCapabilities = {
+    'webkitgtk:browserOptions': {
+      binary
     }
   }
   const browser = await remote({
@@ -50,10 +49,12 @@ export async function createSession (binary: string, port: number): Promise<E2EB
     await browser.waitUntil(async () => {
       try {
         return await browser.execute(async () => {
-          const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
-            invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
-          }
-          return await internals.invoke('plugin:window|is_visible', { label: 'main' }) === true
+          const vulpi = Reflect.get(window, '__vulpi__') as {
+            invoke: (command: string, args?: unknown) => Promise<unknown>
+          } | undefined
+          if (!vulpi) return false
+          const raw = await vulpi.invoke('is_window_visible')
+          return raw === true || raw === 'true'
         })
       } catch {
         // The page is not loaded yet.
@@ -85,7 +86,10 @@ export async function createSession (binary: string, port: number): Promise<E2EB
 export async function destroySession (browser: E2EBrowser | null | undefined): Promise<void> {
   if (!browser) return
   try {
-    await browser.deleteSession()
+    await Promise.race([
+      browser.deleteSession(),
+      new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+    ])
   } catch (err) {
     console.error('[e2e] failed to delete WebDriver session cleanly', err)
   }

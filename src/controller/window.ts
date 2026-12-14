@@ -1,13 +1,13 @@
 import sbp from '@sbp/sbp'
-import { isTauri } from '@tauri-apps/api/core'
-import { LogicalPosition, LogicalSize, PhysicalPosition, availableMonitors, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window'
+import { isBridgeAvailable } from '@vulpi-apps/api'
+import { getCurrentWindow, type MonitorInfo } from '@vulpi-apps/window'
 import { debounce } from 'turtledash'
 import type { SettingsSnapshot } from '../model/state'
 import type { WindowGeometry } from '../model/state/settings'
 import { isMacPlatform } from '../utils/platform'
-import { fitWindowGeometry, workAreaInPoints, type Extent, type Point } from './windowFit'
+import { fitWindowGeometry, workAreaInPoints, type Extent, type MonitorArea, type Point } from './windowFit'
 
-// `minWidth` and `minHeight` of the main window in tauri.conf.json; the
+// `minWidth` and `minHeight` of the main window in vulpi.config.json; the
 // window API cannot read them.
 const WINDOW_MIN_SIZE = { width: 600, height: 400 }
 
@@ -22,7 +22,6 @@ let stopWindowTracking: (() => void) | null = null
 // the window larger at each launch. The difference between the size that the
 // restore set and the first size that the tracker reads is that extent; it
 // is 0 on the other platforms. The tracker takes it away before it saves.
-// https://github.com/tauri-apps/plugins-workspace/issues/3553
 let restoredSize: Extent | null = null
 let decorationExtent: Extent | null = null
 
@@ -43,12 +42,21 @@ function positionOf (geometry: WindowGeometry | null): Point | null {
   return geometry?.x !== undefined && geometry.y !== undefined ? { x: geometry.x, y: geometry.y } : null
 }
 
+function toMonitorArea (monitor: MonitorInfo): MonitorArea {
+  return {
+    workArea: {
+      position: { x: monitor.x, y: monitor.y },
+      size: { width: monitor.width, height: monitor.height },
+    },
+    scaleFactor: monitor.scale_factor || 1,
+  }
+}
+
 // GTK's Wayland backend gives no window positions: `outerPosition()` reads
 // (0,0), `setPosition()` does nothing, and the compositor places the window.
-// That is Dez in a Wayland session, the AppImage too: its GTK hook does not
-// set GDK_BACKEND=x11 (tauri-bundler 2.10 or newer). Under Wayland the
-// tracker keeps the saved place, from an X11 run that shares app_state.json
-// (an X11 session, or GDK_BACKEND=x11), instead of saving (0,0) over it.
+// Under Wayland the tracker keeps the saved place, from an X11 run that
+// shares app_state.json (an X11 session, or GDK_BACKEND=x11), instead of
+// saving (0,0) over it.
 // (0,0) is also a real X11 place, so the GDK backend tells the two apart,
 // not the read.
 // A failed read counts as no positions: a lost move is the smaller harm.
@@ -71,35 +79,42 @@ function withStoredPosition (geometry: WindowGeometry): WindowGeometry {
 }
 
 export default sbp('sbp/selectors/register', {
-  // The main window starts hidden (`visible: false` in tauri.conf.json), so
+  // The main window starts hidden (`visible: false` in vulpi.config.json), so
   // it never shows at the default size before it moves to the saved one; on
-  // macOS only, lib.rs shows it at launch, so that it comes to the front.
+  // macOS only, main.v shows it at launch, so that it comes to the front.
   // The saved geometry can be from another screen setup, so it is fitted to
   // the monitors there are now. Every path shows the window, also when the
   // restore fails: a window that stays hidden looks like an app that does
   // not start. On Linux and Windows only this selector shows the window, so
   // when the frontend fails before `dez.controller/app/init` runs (for
-  // example a compile error in `npm run tauri dev`), no window shows; read
+  // example a compile error in `npm run vulpi dev`), no window shows; read
   // the Vite output. Wayland gives no window positions: there only the size
   // and maximized are restored, and the compositor places the window.
   async 'dez.controller/window/restore' (): Promise<void> {
-    if (!isTauri()) return
+    if (!isBridgeAvailable()) return
     const appWindow = getCurrentWindow()
     try {
       const saved = (sbp('dez.model/settings/snapshot') as SettingsSnapshot).windowGeometry
-      const [monitors, primary, scale, inner, outer] = await Promise.all([
-        availableMonitors(),
-        primaryMonitor(),
+      const [rawMonitors, rawPrimary, scale, inner, outer] = await Promise.all([
+        appWindow.availableMonitors(),
+        appWindow.primaryMonitor(),
         appWindow.scaleFactor(),
         appWindow.innerSize(),
         appWindow.outerSize(),
       ])
+      const monitors = rawMonitors.map(toMonitorArea)
+      const primary = rawPrimary ? toMonitorArea(rawPrimary) : null
       // On Linux the frame is known only after the window is first shown;
-      // until then the outer size can even be less than the inner size.
-      const frame = {
-        width: Math.max(0, outer.width - inner.width) / scale,
-        height: Math.max(0, outer.height - inner.height) / scale,
-      }
+      // until then GTK reports an unallocated 1x1 viewport while outer holds
+      // the default window size. Guard against that unallocated read so it
+      // never inflates the frame and shrinks the window to WINDOW_MIN_SIZE.
+      const unallocated = inner.width <= 1 || inner.height <= 1
+      const frame = unallocated || outer.width < inner.width || outer.height < inner.height
+        ? { width: 0, height: 0 }
+        : {
+            width: (outer.width - inner.width) / scale,
+            height: (outer.height - inner.height) / scale,
+          }
       // The saved position is in logical points on macOS and in physical px
       // on the other platforms: each is the one space that the window system
       // uses for all screens. On macOS, `setPosition` converts physical px
@@ -107,12 +122,16 @@ export default sbp('sbp/selectors/register', {
       // that of the saved place, and a window that was never shown reads a
       // scale factor of 1, also on a Retina screen: the window opened at
       // twice its saved position. Points need no scale factor.
-      // https://github.com/tauri-apps/plugins-workspace/issues/3521
-      // With nothing saved, the default size from tauri.conf.json is centered.
+      // With nothing saved, the default size from vulpi.config.json is centered.
       const placement = fitWindowGeometry(
         saved
           ? { width: saved.width, height: saved.height, position: positionOf(saved), maximized: saved.maximized }
-          : { width: inner.width / scale, height: inner.height / scale, position: null, maximized: false },
+          : {
+              width: unallocated ? 900 : inner.width / scale,
+              height: unallocated ? 700 : inner.height / scale,
+              position: null,
+              maximized: false,
+            },
         {
           monitors: isMacPlatform ? monitors.map(workAreaInPoints) : monitors,
           primary: isMacPlatform && primary ? workAreaInPoints(primary) : primary,
@@ -122,12 +141,12 @@ export default sbp('sbp/selectors/register', {
       )
       // The position goes after the size, so that a resize cannot move the
       // window after it is placed.
-      await appWindow.setSize(new LogicalSize(placement.width, placement.height))
+      await appWindow.setSize(placement.width, placement.height, true)
       restoredSize = { width: Math.round(placement.width), height: Math.round(placement.height) }
       decorationExtent = null
       if (placement.position) {
         const { x, y } = placement.position
-        await appWindow.setPosition(isMacPlatform ? new LogicalPosition(x, y) : new PhysicalPosition(x, y))
+        await appWindow.setPosition(x, y, isMacPlatform)
         lastNormalGeometry = { ...restoredSize, ...placement.position, maximized: false }
       }
       if (placement.maximized) await appWindow.maximize()
@@ -147,7 +166,7 @@ export default sbp('sbp/selectors/register', {
   // the store holds the real geometry after the restore, and then after each
   // move and resize; the settings persistence writes it to app_state.json.
   'dez.controller/window/startTracking' (): void {
-    if (!isTauri() || stopWindowTracking) return
+    if (!isBridgeAvailable() || stopWindowTracking) return
     const appWindow = getCurrentWindow()
     const positionsReadable = windowPositionsReadable()
     const setWindowGeometry = async (geometry: WindowGeometry): Promise<void> => {
@@ -159,7 +178,7 @@ export default sbp('sbp/selectors/register', {
         // A fullscreen size is not one to open with, and the store already
         // holds the geometry from before it. `appWindow.isFullscreen()`
         // misses a fullscreen that the Linux window manager makes; see
-        // `is_window_fullscreen` in commands.rs. No e2e spec covers this:
+        // `is_window_fullscreen` in commands.v. No e2e spec covers this:
         // only a window manager makes such a fullscreen, and CI has none.
         if (await appWindow.isMinimized() || await sbp('dez.native/isWindowFullscreen')) return
         if (await appWindow.isMaximized()) {
@@ -171,9 +190,11 @@ export default sbp('sbp/selectors/register', {
           appWindow.outerPosition(),
           appWindow.scaleFactor(),
         ])
-        // tao gives macOS positions as points times the window's scale
-        // factor, so this division gives the points back exactly.
-        const position = isMacPlatform ? physicalPosition.toLogical(scale) : physicalPosition
+        // macOS positions are in points times the window's scale factor,
+        // so this division gives the points back.
+        const position = isMacPlatform
+          ? { x: physicalPosition.x / scale, y: physicalPosition.y / scale }
+          : physicalPosition
         const width = Math.round(size.width / scale)
         const height = Math.round(size.height / scale)
         // The first read comes at least 500 ms after the restore showed the
@@ -197,16 +218,18 @@ export default sbp('sbp/selectors/register', {
         console.error('Failed to read the window size and position:', error)
       }
     }, 500)
-    const listeners = [appWindow.onMoved(() => saveGeometry()), appWindow.onResized(() => saveGeometry())]
-      .map((listener) => listener.catch((error: unknown) => {
-        console.error('Failed to track the window size and position:', error)
-        return null
-      }))
+    const unlisteners: Array<() => void> = []
+    try {
+      unlisteners.push(appWindow.onMoved(() => saveGeometry()))
+      unlisteners.push(appWindow.onResized(() => saveGeometry()))
+    } catch (error) {
+      console.error('Failed to track the window size and position:', error)
+    }
     saveGeometry()
     stopWindowTracking = () => {
       // A pending save is dropped, so a move just before quit can be lost.
       saveGeometry.clear()
-      for (const listener of listeners) void listener.then((unlisten) => unlisten?.())
+      for (const unlisten of unlisteners) unlisten()
     }
   },
 
