@@ -58,12 +58,15 @@ export async function dropFiles (browser: E2EBrowser, point: Point, files: Dropp
  *  folder (app.ts), so the app copies a file from there, and links a file
  *  from any other folder (src/model/chat/linkedFiles.ts). */
 export async function nativeDrop (browser: E2EBrowser, point: Point, paths: string[]): Promise<void> {
-  await browser.execute(async (at: Point, dropped: string[]) => {
-    const internals = Reflect.get(window, '__TAURI_INTERNALS__') as { invoke: (command: string, args: unknown) => Promise<unknown> }
-    await internals.invoke('plugin:event|emit_to', {
-      target: { kind: 'Webview', label: 'main' },
-      event: 'tauri://drag-drop',
-      payload: { paths: dropped, position: at },
+  await browser.execute((at: Point, dropped: string[]) => {
+    const vulpi = Reflect.get(window, '__vulpi__') as {
+      emit: (event: string, payload: unknown) => number
+    }
+    vulpi.emit('file_drop:event', {
+      kind: 'drop',
+      paths: dropped,
+      x: at.x,
+      y: at.y,
     })
   }, point, paths)
 }

@@ -81,6 +81,8 @@ async function bytesFromInvokeResult (raw: unknown): Promise<Uint8Array> {
 // TODO: in the future, use the star selector here to just directly invoke these
 // without having to have a copy of every backend function here.
 
+sbp('sbp/selectors/unsafe', ['dez.native/userIdleMs'])
+
 export default sbp('sbp/selectors/register', {
   async 'dez.native/getProviderSecret' (providerId: string): Promise<string | null> {
     return parseCommandResult<string | null>(await invoke<unknown>('get_provider_secret', { providerId }))

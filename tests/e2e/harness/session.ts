@@ -86,7 +86,10 @@ export async function createSession (binary: string, port: number): Promise<E2EB
 export async function destroySession (browser: E2EBrowser | null | undefined): Promise<void> {
   if (!browser) return
   try {
-    await browser.deleteSession()
+    await Promise.race([
+      browser.deleteSession(),
+      new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+    ])
   } catch (err) {
     console.error('[e2e] failed to delete WebDriver session cleanly', err)
   }

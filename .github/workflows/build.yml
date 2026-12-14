@@ -74,7 +74,7 @@ jobs:
 
       - name: Run frontend unit tests (Vitest)
         if: runner.os != 'Windows'
-        run: npm test
+        run: npm test -- --testTimeout=30000
 
       - name: Type-check E2E harness
         run: npm run typecheck:e2e

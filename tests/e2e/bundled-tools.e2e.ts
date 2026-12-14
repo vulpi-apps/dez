@@ -405,10 +405,10 @@ describe('bundled tools at the start and the quit of the app', () => {
       // (`controller/menu.ts`). The page goes with it, so the call can end
       // with no answer.
       await browser.execute(() => {
-        const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
+        const vulpi = Reflect.get(window, '__vulpi__') as {
           invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
         }
-        void internals.invoke('plugin:window|close', { label: 'main' })
+        void vulpi.invoke('window.close', { window_id: 0 })
       }).catch(() => {})
 
       await waitForValue(browser, 'programs in the work folder after the quit', async () => pidsWithCwd(dir), [])
