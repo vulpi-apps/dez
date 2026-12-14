@@ -32,11 +32,20 @@ runs:
         path: _v_bootstrap/vc
 
     - name: Checkout bundled TCC (Linux x64)
-      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Linux' && runner.arch == 'X64'
       uses: actions/checkout@v7
       with:
         repository: vlang/tccbin
         ref: 60d606e37e6afe1ac5801fd88c55036a56b7caae
+        persist-credentials: false
+        path: _v_bootstrap/thirdparty/tcc
+
+    - name: Checkout bundled TCC (Linux arm64)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Linux' && runner.arch == 'ARM64'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/tccbin
+        ref: 125ad2e1153c7cb86f19ac4aa070063d18504462
         persist-credentials: false
         path: _v_bootstrap/thirdparty/tcc
 
