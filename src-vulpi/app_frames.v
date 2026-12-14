@@ -289,8 +289,11 @@ pub fn handle_asset_request(req webview.ProtocolRequest) !webview.ProtocolRespon
 }
 
 pub fn register_dez_schemes(mut reg webview.ProtocolRegistry) !&webview.SchemeGate {
-	reg.register_scheme_handler('dezapp', handle_dezapp_request)!
+	raw_opts := webview.CustomSchemeOptions{
+		allow_raw_uri: true
+	}
+	reg.register_scheme_handler_with_options('dezapp', handle_dezapp_request, raw_opts)!
 	gate := reg.set_scheme_gate('dezapp', true)
-	reg.register_scheme_handler('asset', handle_asset_request)!
+	reg.register_scheme_handler_with_options('asset', handle_asset_request, raw_opts)!
 	return gate
 }
