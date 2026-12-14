@@ -80,9 +80,7 @@ jobs:
         run: npm run typecheck:e2e
 
       - name: Setup V
-        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
-        with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+        uses: ./.github/actions/setup-v
 
       - name: Install Vulpi module (Unix)
         if: runner.os != 'Windows'
