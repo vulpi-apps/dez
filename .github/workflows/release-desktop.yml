@@ -291,7 +291,7 @@ jobs:
       - version-check
       - e2e
     if: always() && needs.version-check.result == 'success' && (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -500,9 +500,11 @@ jobs:
           Copy-Item -Force 'LICENSE' "$bundleDir\LICENSE"
 
           New-Item -ItemType Directory -Force 'release-assets' | Out-Null
+          if (-not (Test-Path "$bundleDir\dez.exe")) { throw "Missing $bundleDir\dez.exe" }
           $zipOut = "release-assets\Dez_${env:VERSION}_windows_x86_64_portable.zip"
           if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
-          Compress-Archive -Path "$bundleDir\*" -DestinationPath $zipOut -CompressionLevel Optimal
+          tar -a -c -f $zipOut -C $bundleDir .
+          if ($LASTEXITCODE -ne 0) { throw "tar zip creation failed with exit code $LASTEXITCODE" }
 
       - name: Verify packaged Windows bundle outside repository
         shell: pwsh

@@ -480,11 +480,7 @@ function main() {
       }
     } else if (opts.format === 'zip') {
       if (process.platform === 'win32') {
-        runCmd('powershell', [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${artifactPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
-        ]);
+        runCmd('tar', ['-xf', artifactPath, '-C', extractDir]);
       } else {
         runCmd('unzip', ['-q', artifactPath, '-d', extractDir]);
       }
