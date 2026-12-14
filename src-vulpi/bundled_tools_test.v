@@ -4,6 +4,7 @@ import os
 import sync
 import time
 import vulpi.plugins.confinement
+import vulpi.plugins.sidecar
 
 fn setup_test_tools_env(tag string) string {
 	tmp := os.join_path(os.temp_dir(), 'dez_tools_test_${tag}_${os.getpid()}')
@@ -278,4 +279,37 @@ fn test_tool_event_end_formats_and_stop_all_runs() {
 	stop_all_runs()
 	finished := <-done
 	assert finished
+}
+
+fn test_tool_stream_bridge_clamps_output_at_max_output() {
+	mut cap := unsafe { g_test_tool_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	mut bridge := &ToolStreamBridge{
+		emit:       capture_tool_ev
+		max_output: 10
+	}
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind:  .stdout
+		chunk: '1234567890'.bytes()
+	})
+	// Simulate an upstream overshoot chunk arriving at the exact cap boundary.
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind:  .stdout
+		chunk: 'EXTRA_BYTES'.bytes()
+	})
+	bridge.handle_event(sidecar.SidecarStreamEvent{
+		kind: .error
+		code: 'output_limit'
+	})
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	assert evs == [
+		'{"kind":"output","data":{"stream":"stdout","text":"1234567890"}}',
+		'{"kind":"end","data":{"kind":"outputTooLarge"}}',
+	]
 }

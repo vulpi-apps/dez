@@ -831,12 +831,14 @@ fn ensure_sidecar_profile(mut reg ToolRunRegistry, program string, executable st
 
 @[heap]
 struct ToolStreamBridge {
-	emit ToolEmitFn @[required]
+	emit       ToolEmitFn @[required]
+	max_output u64
 mut:
-	mu      sync.Mutex
-	out_dec TextDecoder
-	err_dec TextDecoder
-	ended   bool
+	mu            sync.Mutex
+	out_dec       TextDecoder
+	err_dec       TextDecoder
+	emitted_bytes u64
+	ended         bool
 }
 
 fn (mut b ToolStreamBridge) mark_ended() bool {
@@ -851,27 +853,55 @@ fn (mut b ToolStreamBridge) mark_ended() bool {
 	return true
 }
 
+fn (mut b ToolStreamBridge) bounded_chunk(chunk []u8) []u8 {
+	if b.max_output == 0 {
+		return chunk
+	}
+	if b.emitted_bytes >= b.max_output {
+		return []u8{}
+	}
+	rem := b.max_output - b.emitted_bytes
+	if u64(chunk.len) <= rem {
+		b.emitted_bytes += u64(chunk.len)
+		return chunk
+	}
+	b.emitted_bytes = b.max_output
+	return chunk[..int(rem)]
+}
+
 fn (mut b ToolStreamBridge) handle_event(ev sidecar.SidecarStreamEvent) {
+	b.mu.@lock()
+	defer {
+		b.mu.unlock()
+	}
 	match ev.kind {
 		.stdout {
-			b.mu.@lock()
-			text := b.out_dec.push(ev.chunk)
-			b.mu.unlock()
+			if b.ended {
+				return
+			}
+			chunk := b.bounded_chunk(ev.chunk)
+			if chunk.len == 0 {
+				return
+			}
+			text := b.out_dec.push(chunk)
 			emit_chunked_text('stdout', text, b.emit)
 		}
 		.stderr {
-			b.mu.@lock()
-			text := b.err_dec.push(ev.chunk)
-			b.mu.unlock()
+			if b.ended {
+				return
+			}
+			chunk := b.bounded_chunk(ev.chunk)
+			if chunk.len == 0 {
+				return
+			}
+			text := b.err_dec.push(chunk)
 			emit_chunked_text('stderr', text, b.emit)
 		}
 		.exit {
-			b.mu.@lock()
 			rem_out := b.out_dec.finish()
 			rem_err := b.err_dec.finish()
 			already := b.ended
 			b.ended = true
-			b.mu.unlock()
 			emit_chunked_text('stdout', rem_out, b.emit)
 			emit_chunked_text('stderr', rem_err, b.emit)
 			if !already {
@@ -883,12 +913,10 @@ fn (mut b ToolStreamBridge) handle_event(ev sidecar.SidecarStreamEvent) {
 			}
 		}
 		.error {
-			b.mu.@lock()
 			rem_out := b.out_dec.finish()
 			rem_err := b.err_dec.finish()
 			already := b.ended
 			b.ended = true
-			b.mu.unlock()
 			emit_chunked_text('stdout', rem_out, b.emit)
 			emit_chunked_text('stderr', rem_err, b.emit)
 			if already {
@@ -973,7 +1001,8 @@ pub fn run_prepared_tool(run ToolRun, prep PreparedToolRun, emit ToolEmitFn) {
 	}
 
 	mut bridge := &ToolStreamBridge{
-		emit: emit
+		emit:       emit
+		max_output: prep.max_output
 	}
 	init_stdin := run.stdin_text or { '' }
 	close_on_spawn := !run.stdin && init_stdin.len == 0
