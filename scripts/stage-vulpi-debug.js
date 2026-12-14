@@ -8,7 +8,10 @@ import { hostTriple, PROGRAM_MODE } from './bundled-programs.js'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const targetDir = resolve(repoRoot, process.argv[2] ?? 'target/debug')
 const vulpiDir = join(repoRoot, 'src-vulpi')
-const triple = hostTriple()
+const triple = hostTriple(process.platform, process.arch)
+if (!triple) {
+  throw new Error(`stage-vulpi-debug: unsupported host ${process.platform}/${process.arch}`)
+}
 const exeSuffix = process.platform === 'win32' ? '.exe' : ''
 
 mkdirSync(targetDir, { recursive: true })
