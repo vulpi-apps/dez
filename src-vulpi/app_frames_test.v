@@ -128,8 +128,10 @@ fn test_scheme_gate_csp_and_routes() {
 	// asset://localhost/<path> supports HEAD & 206 Range
 	media := os.join_path(tmp, 'clip.bin')
 	os.write_file(media, '0123456789ABCDEF')!
+	media_uri_path := if media.starts_with('/') { media } else { '/${media.replace('\\', '/')}' }
+	asset_uri := 'asset://localhost${media_uri_path}'
 	asset_head := reg.resolve_request(webview.ProtocolRequest{
-		uri:    'asset://localhost${media}'
+		uri:    asset_uri
 		method: 'HEAD'
 	})!
 	assert asset_head.status == 200
@@ -137,7 +139,7 @@ fn test_scheme_gate_csp_and_routes() {
 	assert asset_head.headers['Content-Length'] or { '' } == '16'
 
 	asset_slice := reg.resolve_request(webview.ProtocolRequest{
-		uri:    'asset://localhost${media}'
+		uri:    asset_uri
 		method: 'GET'
 		range:  'bytes=4-7'
 	})!

@@ -33,7 +33,8 @@ fn cleanup_test_tools_env(tmp string) {
 }
 
 fn create_fake_tool(res_dir string, name string, script string) !string {
-	p := os.join_path(res_dir, 'binaries', name)
+	ext := $if windows { '.exe' } $else { '' }
+	p := os.join_path(res_dir, 'binaries', '${name}${ext}')
 	$if macos {
 		// macOS Seatbelt allows executing the target binary itself, not a #!/bin/sh interpreter
 		// that resolves to /bin/bash, so compile a tiny native Mach-O binary for test execution.
