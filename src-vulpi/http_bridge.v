@@ -420,17 +420,20 @@ fn download_chunked_body(mut conn net.Connection, mut handle ActiveStream, mut c
 		for {
 			s := buf.bytestr()
 			if idx := s.index('\r\n') {
+				if idx > 8192 {
+					return error('Malformed chunk size line.')
+				}
 				crlf_idx = idx
 				break
+			}
+			if buf.len > 8192 {
+				return error('Malformed chunk size line.')
 			}
 			n := conn.read(mut tmp) or { return error('Interrupted reading chunk header: ${err}') }
 			if n <= 0 {
 				return error('Unexpected EOF in chunked download.')
 			}
 			buf << tmp[..n]
-			if buf.len > 8192 {
-				return error('Malformed chunk size line.')
-			}
 		}
 		size_line := buf[..crlf_idx].bytestr().split(';')[0].trim_space()
 		chunk_len := ('0x' + size_line).int()
@@ -884,20 +887,30 @@ pub fn run_http_stream(input HttpStreamInput, emit StreamEmitFn) {
 	reg.streams[input.stream_id] = handle
 	reg.mu.unlock()
 
-	defer {
+	release_handle := fn [mut reg, input, handle] () {
 		reg.mu.@lock()
-		reg.streams.delete(input.stream_id)
+		if (reg.streams[input.stream_id] or { unsafe { nil } }) == handle {
+			reg.streams.delete(input.stream_id)
+		}
 		reg.mu.unlock()
 	}
 
+	defer {
+		release_handle()
+	}
+
 	execute_stream(input, mut handle, emit) or {
+		release_handle()
 		if handle.is_cancelled() {
 			emit(http_stream_event_error('Stream cancelled.'))
 		} else {
 			emit(http_stream_event_error(format_http_error('HTTP stream failed', input.url,
 				err)))
 		}
+		return
 	}
+	release_handle()
+	emit(http_stream_event_done())
 }
 
 fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmitFn) ! {
@@ -1012,7 +1025,6 @@ fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmi
 		mut leftover := head_buf[body_start..].clone()
 
 		if cur_method == .head || head.status == 204 || head.status == 304 {
-			emit(http_stream_event_done())
 			return
 		}
 
@@ -1023,7 +1035,6 @@ fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmi
 		} else {
 			stream_eof_body(mut conn, mut handle, leftover, emit)!
 		}
-		emit(http_stream_event_done())
 		return
 	}
 }
@@ -1081,17 +1092,20 @@ fn stream_chunked_body(mut conn net.Connection, mut handle ActiveStream, initial
 		for {
 			s := buf.bytestr()
 			if idx := s.index('\r\n') {
+				if idx > 8192 {
+					return error('Malformed chunk size line.')
+				}
 				crlf_idx = idx
 				break
+			}
+			if buf.len > 8192 {
+				return error('Malformed chunk size line.')
 			}
 			n := conn.read(mut tmp) or { return error('Interrupted reading chunk header: ${err}') }
 			if n <= 0 {
 				return error('Unexpected EOF in chunked stream.')
 			}
 			buf << tmp[..n]
-			if buf.len > 8192 {
-				return error('Malformed chunk size line.')
-			}
 		}
 		size_line := buf[..crlf_idx].bytestr().split(';')[0].trim_space()
 		chunk_len := ('0x' + size_line).int()

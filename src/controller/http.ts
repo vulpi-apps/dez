@@ -66,15 +66,21 @@ const activeStreams = new Map<string, ActiveNativeHttpStream>()
 
 export default sbp('sbp/selectors/register', {
   async 'dez.http/stream' (request: NativeHttpRequest, requestId = crypto.randomUUID()): Promise<NativeHttpStreamResult> {
-    const channel = new Channel<unknown>(requestId, { stream: true })
+    const channel = new Channel<unknown>(crypto.randomUUID(), { stream: true })
     const byteStream = createNativeHttpByteStream()
     let response: NativeHttpResponseHead | null = null
+    let settled = false
     let headersReceived!: (value: NativeHttpResponseHead) => void
     let headersRejected!: (reason: unknown) => void
     const headersPromise = new Promise<NativeHttpResponseHead>((resolve, reject) => {
       headersReceived = resolve
       headersRejected = reject
     })
+    const releaseIfCurrent = () => {
+      if (activeStreams.get(requestId)?.channel === channel) {
+        activeStreams.delete(requestId)
+      }
+    }
     activeStreams.set(requestId, {
       byteStream,
       rejectHeaders: headersRejected,
@@ -96,17 +102,30 @@ export default sbp('sbp/selectors/register', {
       byteStream.pushEvent(event)
 
       if (event.kind === 'Done' || event.kind === 'Error') {
-        activeStreams.delete(requestId)
+        settled = true
+        releaseIfCurrent()
         channel.close()
       }
     }
 
+    channel.onend = () => {
+      if (settled) return
+      settled = true
+      if (!response) {
+        headersRejected(new NativeHttpError('HTTP stream ended unexpectedly'))
+      }
+      byteStream.close()
+      releaseIfCurrent()
+    }
+
     channel.onerror = (error) => {
+      if (settled) return
+      settled = true
       if (!response) {
         headersRejected(new NativeHttpError(error.message))
       }
       byteStream.pushEvent({ kind: 'Error', data: { message: error.message } })
-      activeStreams.delete(requestId)
+      releaseIfCurrent()
       channel.close()
     }
 
@@ -119,9 +138,10 @@ export default sbp('sbp/selectors/register', {
         chunks: byteStream.stream,
       }
     } catch (error) {
+      settled = true
       byteStream.close()
       channel.close()
-      activeStreams.delete(requestId)
+      releaseIfCurrent()
       throw error
     }
   },

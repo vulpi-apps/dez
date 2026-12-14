@@ -231,3 +231,50 @@ fn test_download_no_default_user_agent_and_immediate_cancel() {
 	}
 	assert cancelled
 }
+
+fn test_http_stream_large_chunked_response() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	url := 'http://127.0.0.1:${port}/large-stream'
+
+	mut cap := unsafe { g_test_stream_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	// > 8192-byte SSE frame (~9.3 KiB), matching js-eval-sandbox first reply.
+	big_body := 'data: {"text":"' + 'x'.repeat(9200) + '"}\n\n'
+	chunk_hdr := '${big_body.len:x}\r\n'
+	done_chunk := 'data: [DONE]\n\n'
+	done_hdr := '${done_chunk.len:x}\r\n'
+
+	spawn fn [mut listener, chunk_hdr, big_body, done_hdr, done_chunk] () {
+		mut conn := listener.accept() or { return }
+		defer { conn.close() or {} }
+		mut buf := []u8{len: 4096}
+		_ = conn.read(mut buf) or { 0 }
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n') or {}
+		time.sleep(5 * time.millisecond)
+		conn.write_string(chunk_hdr) or {}
+		conn.write_string(big_body[..4000]) or {}
+		time.sleep(5 * time.millisecond)
+		conn.write_string(big_body[4000..]) or {}
+		conn.write_string('\r\n') or {}
+		conn.write_string('${done_hdr}${done_chunk}\r\n0\r\n\r\n') or {}
+	}()
+
+	run_http_stream(HttpStreamInput{
+		stream_id: 's-large'
+		url:       url
+		method:    'POST'
+		body:      '{}'
+	}, capture_stream_ev)
+
+	cap.mu.@lock()
+	evs := cap.events.clone()
+	cap.mu.unlock()
+	assert evs.len >= 3
+	assert !evs.any(it.contains('"kind":"Error"')), 'unexpected stream error: ${evs}'
+	assert evs[evs.len - 1] == '{"kind":"Done"}'
+}
