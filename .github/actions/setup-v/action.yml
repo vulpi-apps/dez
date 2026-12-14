@@ -1,0 +1,109 @@
+name: Setup pinned V compiler
+description: >-
+  Installs a pinned V compiler (vlang/v + vlang/vc + vlang/tccbin) without
+  tracking moving upstream vlang/vc master commits, with actions/cache.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache pinned V compiler
+      id: cache-v
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/v
+        key: vlang-${{ runner.os }}-${{ runner.arch }}-4446856e74ef-57198790d98d
+
+    - name: Checkout pinned V compiler source
+      if: steps.cache-v.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/v
+        ref: 4446856e74ef128041009d756a0edbf8967a7130
+        persist-credentials: false
+        path: _v_bootstrap
+
+    - name: Checkout pinned V bootstrap C source
+      if: steps.cache-v.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/vc
+        ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+        persist-credentials: false
+        path: _v_bootstrap/vc
+
+    - name: Checkout bundled TCC (Linux x64)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/tccbin
+        ref: 60d606e37e6afe1ac5801fd88c55036a56b7caae
+        persist-credentials: false
+        path: _v_bootstrap/thirdparty/tcc
+
+    - name: Checkout bundled TCC (macOS arm64)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'macOS'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/tccbin
+        ref: 69ba759bc4ec12bff4098828b5464e99bd29954a
+        persist-credentials: false
+        path: _v_bootstrap/thirdparty/tcc
+
+    - name: Checkout bundled TCC (Windows x64)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      uses: actions/checkout@v7
+      with:
+        repository: vlang/tccbin
+        ref: c2f1eaf22973877b336b8064271d725aa15a420a
+        persist-credentials: false
+        path: _v_bootstrap/thirdparty/tcc
+
+    - name: Build pinned V compiler (Unix)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        v_dir="${RUNNER_TEMP}/v"
+        rm -rf "$v_dir"
+        mv _v_bootstrap "$v_dir"
+        cd "$v_dir"
+        make local=1 V_CI_REPORT_TCC=0
+        rm -rf vc/.git thirdparty/tcc/.git
+        ./v version
+
+    - name: Build pinned V compiler (Windows)
+      if: steps.cache-v.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vDir = Join-Path $env:RUNNER_TEMP 'v'
+        if (Test-Path $vDir) { Remove-Item -Recurse -Force $vDir }
+        Move-Item '_v_bootstrap' $vDir
+        Push-Location $vDir
+        try {
+          cmd /c 'makev.bat -msvc --local && v.exe -o v2.exe cmd/v && v2.exe -showcc -o v.exe cmd/v'
+          if ($LASTEXITCODE -ne 0) {
+            throw "V bootstrap failed with exit code $LASTEXITCODE"
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue v2.exe
+          if (Test-Path 'vc\.git') { Remove-Item -Recurse -Force 'vc\.git' }
+          if (Test-Path 'thirdparty\tcc\.git') { Remove-Item -Recurse -Force 'thirdparty\tcc\.git' }
+          & (Join-Path $vDir 'v.exe') version
+        } finally {
+          Pop-Location
+        }
+
+    - name: Add V to PATH (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        echo "${RUNNER_TEMP}/v" >> "$GITHUB_PATH"
+        "${RUNNER_TEMP}/v/v" version
+
+    - name: Add V to PATH (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vDir = Join-Path $env:RUNNER_TEMP 'v'
+        Add-Content -Path $env:GITHUB_PATH -Value $vDir
+        & (Join-Path $vDir 'v.exe') version
