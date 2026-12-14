@@ -535,7 +535,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('is_window_visible', fn [mut bp] (_msg ipc.Message) !string {
-		win := bp.window_state(0)!
+		win := bp.window_state(1) or { bp.window_state(0)! }
 		return '${win.is_visible()}'
 	})
 
