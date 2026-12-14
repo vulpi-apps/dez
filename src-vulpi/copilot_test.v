@@ -9,6 +9,7 @@ fn setup_test_copilot_env(tag string) string {
 	home := os.join_path(tmp, 'home')
 	os.mkdir_all(home) or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	return tmp
 }
 

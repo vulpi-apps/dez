@@ -1,11 +1,23 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Makes the macOS DMG from the Dez.app that `tauri build --bundles app`
-// wrote, with dmgbuild and the files of src-tauri/dmg/.
+// Makes the macOS DMG from the Dez.app that `vulpi bundle --format app`
+// wrote, with dmgbuild and the files of src-vulpi/dmg/.
 //
 // Why: Apple has not notarized Dez, so macOS blocks the app of a downloaded
 // DMG ("Not Opened", with no Open button). macOS 27 has one way past this
@@ -17,23 +29,23 @@ import { fileURLToPath } from 'node:url';
 // script with only comments), and its window background shows the steps.
 // README.txt in the DMG tells the other ways.
 //
-// Tauri's DMG cannot hold extra files, and its window layout comes from a
-// Finder script that it skips when CI is set. dmgbuild writes the layout
-// (.DS_Store) itself. dmgbuild is Python: it runs in its own venv with the
-// hash-pinned wheels of scripts/dmgbuild-requirements.txt.
+// dmgbuild writes the Finder window layout (.DS_Store) itself without needing
+// an interactive Finder session on CI. dmgbuild is Python: it runs in its own
+// venv with the hash-pinned wheels of scripts/dmgbuild-requirements.txt.
 //
 // https://github.com/dmgbuild/dmgbuild
 // https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const vulpiConfigPath = join(root, 'vulpi.config.json');
 const vulpiDir = join(root, 'src-vulpi');
 const dmgFiles = join(vulpiDir, 'dmg');
-const bundleDir = join(root, 'target', 'release', 'bundle');
 const requirementsFile = join(root, 'scripts', 'dmgbuild-requirements.txt');
 const venvDir = join(root, 'node_modules', '.cache', 'dez-dmgbuild');
 const venvStamp = join(venvDir, 'dez-stamp.txt');
 // The oldest Python that the pinned dmgbuild, ds-store, and mac-alias take.
 const minimumPython = [3, 11];
+const supportedArchs = new Set(['aarch64', 'x86_64', 'universal']);
 
 function fail(message) {
   console.error(`build-macos-dmg: ${message}`);
@@ -52,14 +64,241 @@ function runOrFail(what, command, args) {
   return result;
 }
 
+function normalizeArch(raw) {
+  if (!raw) return null;
+  const lower = String(raw).trim().toLowerCase();
+  if (lower === 'arm64' || lower === 'aarch64') return 'aarch64';
+  if (lower === 'x64' || lower === 'x86_64' || lower === 'amd64') return 'x86_64';
+  if (lower === 'universal') return 'universal';
+  return lower;
+}
+
+function parseArgs(argv) {
+  const opts = {
+    arch: null,
+    app: null,
+    output: null
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--arch' && i + 1 < argv.length) {
+      opts.arch = argv[++i];
+    } else if (arg.startsWith('--arch=')) {
+      opts.arch = arg.slice('--arch='.length);
+    } else if (arg === '--app' && i + 1 < argv.length) {
+      opts.app = argv[++i];
+    } else if (arg.startsWith('--app=')) {
+      opts.app = arg.slice('--app='.length);
+    } else if (arg === '--output' && i + 1 < argv.length) {
+      opts.output = argv[++i];
+    } else if (arg.startsWith('--output=')) {
+      opts.output = arg.slice('--output='.length);
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('Usage: node scripts/build-macos-dmg.js [--arch aarch64|x86_64|universal] [--app <path/to/Dez.app>] [--output <path/to/out.dmg>]');
+      process.exit(0);
+    } else {
+      fail(`unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function loadVulpiConfig() {
+  if (!existsSync(vulpiConfigPath)) {
+    fail(`missing canonical config: ${vulpiConfigPath}`);
+  }
+  let config;
+  try {
+    config = JSON.parse(readFileSync(vulpiConfigPath, 'utf8'));
+  } catch (error) {
+    fail(`failed to parse ${vulpiConfigPath}: ${error.message}`);
+  }
+  const rawName = String(config.name || '').trim();
+  const productName = String(config.window?.title || (rawName ? rawName[0].toUpperCase() + rawName.slice(1) : '')).trim();
+  const version = String(config.version || '').trim();
+  const identifier = String(config.bundle?.bundle_id || config.app_id || '').trim();
+  if (!rawName || !productName) {
+    fail(`${vulpiConfigPath} must define "name" (and optionally "window.title").`);
+  }
+  if (!version) {
+    fail(`${vulpiConfigPath} must define "version".`);
+  }
+  if (!identifier) {
+    fail(`${vulpiConfigPath} must define "bundle.bundle_id" or "app_id".`);
+  }
+  return {
+    raw: config,
+    executableName: rawName,
+    productName,
+    version,
+    identifier,
+    icnsPath: resolve(root, config.bundle?.icns || 'src-vulpi/icons/icon.icns'),
+    entitlementsPath: config.bundle?.entitlements ? resolve(root, config.bundle.entitlements) : null,
+    assetsCarPath: config.bundle?.assets_car ? resolve(root, config.bundle.assets_car) : null,
+    signingIdentity: (process.env.APPLE_SIGNING_IDENTITY || config.bundle?.codesign_identity || '-').trim(),
+    externalBins: Array.isArray(config.bundle?.external_bins) ? config.bundle.external_bins : [],
+    resources: config.resources && typeof config.resources === 'object' && !Array.isArray(config.resources)
+      ? config.resources
+      : {},
+    configuredArch: normalizeArch(config.bundle?.architecture)
+  };
+}
+
+function resolveAppBundle(explicitApp, productName) {
+  if (explicitApp) {
+    const resolved = resolve(root, explicitApp);
+    if (!existsSync(resolved)) {
+      fail(`specified --app bundle does not exist: ${resolved}`);
+    }
+    return resolved;
+  }
+  const candidates = [
+    join(root, 'target', 'bundle', `${productName}.app`),
+    join(root, 'target', 'package', `${productName}.app`),
+    join(root, 'target', 'release', 'bundle', 'macos', `${productName}.app`)
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  fail(
+    `${productName}.app is missing (checked: ${candidates.join(', ')}). ` +
+    'Build it first with `npm run build:macos:app` (or `vulpi build --profile release && vulpi bundle --format app`).'
+  );
+}
+
+// Merges custom Info.plist keys from src-vulpi/Info.plist (such as
+// CFBundleIconName=Dez for macOS 26 Assets.car icons) into the bundle's
+// Contents/Info.plist when not already present.
+function mergeCustomInfoPlist(app) {
+  const customPlist = join(vulpiDir, 'Info.plist');
+  const bundlePlist = join(app, 'Contents', 'Info.plist');
+  if (!existsSync(customPlist) || !existsSync(bundlePlist)) {
+    return false;
+  }
+  const customJsonRes = run('plutil', ['-convert', 'json', '-o', '-', customPlist]);
+  const bundleJsonRes = run('plutil', ['-convert', 'json', '-o', '-', bundlePlist]);
+  if (customJsonRes.status !== 0 || bundleJsonRes.status !== 0) {
+    return false;
+  }
+  const customKeys = JSON.parse(customJsonRes.stdout || '{}');
+  const bundleKeys = JSON.parse(bundleJsonRes.stdout || '{}');
+  let changed = false;
+  for (const [key, value] of Object.entries(customKeys)) {
+    if (bundleKeys[key] === value) continue;
+    if (typeof value === 'string') {
+      runOrFail(`plutil set ${key}`, 'plutil', ['-replace', key, '-string', value, bundlePlist]);
+      changed = true;
+    } else if (typeof value === 'boolean') {
+      runOrFail(`plutil set ${key}`, 'plutil', ['-replace', key, '-bool', value ? 'true' : 'false', bundlePlist]);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Ensures declared resources and Assets.car exist in Contents/Resources and
+// returns true if any files were added or updated.
+function ensureBundleResources(app, cfg) {
+  let modified = false;
+  const resourcesDir = join(app, 'Contents', 'Resources');
+  mkdirSync(resourcesDir, { recursive: true });
+
+  if (cfg.assetsCarPath && existsSync(cfg.assetsCarPath)) {
+    const destCar = join(resourcesDir, basename(cfg.assetsCarPath));
+    if (!existsSync(destCar)) {
+      copyFileSync(cfg.assetsCarPath, destCar);
+      modified = true;
+    }
+  }
+
+  for (const [srcRel, destRel] of Object.entries(cfg.resources)) {
+    const srcAbs = resolve(root, srcRel);
+    const destAbs = join(resourcesDir, destRel);
+    if (!existsSync(srcAbs)) {
+      fail(`declared resource is missing: ${srcRel} (${srcAbs})`);
+    }
+    if (!existsSync(destAbs)) {
+      mkdirSync(dirname(destAbs), { recursive: true });
+      cpSync(srcAbs, destAbs, { recursive: true });
+      modified = true;
+    }
+  }
+  return modified;
+}
+
+function validateAppBundle(app, cfg) {
+  const contentsDir = join(app, 'Contents');
+  const macosDir = join(contentsDir, 'MacOS');
+  const resourcesDir = join(contentsDir, 'Resources');
+  const infoPlist = join(contentsDir, 'Info.plist');
+  const mainBin = join(macosDir, cfg.executableName);
+
+  if (!existsSync(mainBin) || !statSync(mainBin).isFile() || statSync(mainBin).size === 0) {
+    fail(`${app} is missing its main executable: ${mainBin}`);
+  }
+  if (!existsSync(infoPlist) || !statSync(infoPlist).isFile()) {
+    fail(`${app} is missing Contents/Info.plist`);
+  }
+  const plistJsonRes = runOrFail('plutil validate Info.plist', 'plutil', ['-convert', 'json', '-o', '-', infoPlist]);
+  const plistData = JSON.parse(plistJsonRes.stdout || '{}');
+  if (plistData.CFBundleIdentifier !== cfg.identifier) {
+    fail(
+      `${infoPlist} has CFBundleIdentifier="${plistData.CFBundleIdentifier || ''}", ` +
+      `expected "${cfg.identifier}" (from vulpi.config.json).`
+    );
+  }
+  if (!existsSync(resourcesDir) || readdirSync(resourcesDir).length === 0) {
+    fail(`${app} has an empty or missing Contents/Resources directory.`);
+  }
+  const iconName = basename(cfg.icnsPath);
+  if (!existsSync(join(resourcesDir, iconName))) {
+    fail(`${app} is missing its app icon in Contents/Resources/${iconName}`);
+  }
+  if (cfg.assetsCarPath && existsSync(cfg.assetsCarPath)) {
+    const carDest = join(resourcesDir, basename(cfg.assetsCarPath));
+    if (!existsSync(carDest)) {
+      fail(`${app} is missing compiled asset catalog Contents/Resources/${basename(cfg.assetsCarPath)}`);
+    }
+  }
+  for (const binRel of cfg.externalBins) {
+    const binBase = basename(binRel);
+    const macosEntries = readdirSync(macosDir);
+    const hasSidecar = macosEntries.some(
+      (entry) => entry === binBase || entry.startsWith(`${binBase}-`)
+    );
+    if (!hasSidecar) {
+      fail(
+        `${app} is missing required sidecar binary "${binBase}" in Contents/MacOS/. ` +
+        'Run `node scripts/fetch-programs.js --target <triple>` before bundling.'
+      );
+    }
+  }
+}
+
+function signAppBundle(app, cfg) {
+  if (!cfg.signingIdentity) {
+    fail('no signing identity configured (set bundle.codesign_identity in vulpi.config.json or APPLE_SIGNING_IDENTITY).');
+  }
+  if (cfg.entitlementsPath && !existsSync(cfg.entitlementsPath)) {
+    fail(`configured entitlements file is missing: ${cfg.entitlementsPath}`);
+  }
+  const args = ['--force', '--deep', '--options', 'runtime', '--sign', cfg.signingIdentity];
+  if (cfg.entitlementsPath) {
+    args.push('--entitlements', cfg.entitlementsPath);
+  }
+  args.push(app);
+  runOrFail(`codesign (${cfg.signingIdentity})`, 'codesign', args);
+}
+
 // Gives what is wrong with the signature of `app`, or null.
 //
-// A `tauri build` with no signing identity leaves the ad-hoc signature that
-// the linker puts on the binary: it names the binary, not the bundle, and it
-// seals no resources. macOS then calls the downloaded app "damaged", with no
-// way to open it. `bundle.macOS.signingIdentity` "-" in tauri.conf.json makes
-// Tauri sign the whole bundle ad hoc, with the hardened runtime and
-// Entitlements.plist.
+// An unsigned build leaves only the ad-hoc signature that the linker puts on
+// the binary: it names the binary, not the bundle, and it seals no resources.
+// macOS then calls the downloaded app "damaged", with no way to open it.
+// `bundle.codesign_identity` "-" in vulpi.config.json signs the whole bundle
+// ad hoc, with the hardened runtime and src-vulpi/Entitlements.plist.
 function signatureProblem(app, identifier) {
   const verify = run('codesign', ['--verify', '--deep', '--strict', app]);
   if (verify.error || verify.status !== 0) {
@@ -73,12 +312,12 @@ function signatureProblem(app, identifier) {
   if (!lines.some((line) => line.startsWith('Sealed Resources '))) problems.push('it seals no resources');
   if (!lines.some((line) => line.startsWith('Info.plist entries='))) problems.push('its Info.plist is not bound');
   if (problems.length === 0) return null;
-  return `it has only the linker's signature (${problems.join(', ')}), and macOS would call it damaged. Build it with bundle.macOS.signingIdentity "-" in src-tauri/tauri.conf.json (npm run build:macos:dmg does).\n${facts}`;
+  return `it has only the linker's signature (${problems.join(', ')}), and macOS would call it damaged. Ensure bundle.codesign_identity "-" is set in vulpi.config.json.\n${facts}`;
 }
 
 // dmgbuild copies the app into the image, and a Finder flag that it sets on
 // the bundle is an xattr that `--strict` refuses. So the app in the DMG gets
-// the same check as the app that Tauri built.
+// the same check as the built app.
 //
 // macOS 27 deprecates hdiutil for `diskutil image`. The build needs Xcode 26,
 // so the Mac is macOS 15.6 or newer, which has `diskutil image`. Before macOS
@@ -105,6 +344,9 @@ function appInDmgProblem(dmg, appName, identifier) {
 // Gives the dmgbuild program of the venv, and makes the venv when it is
 // missing or when the requirements or the Python changed since it was made.
 function dmgbuildProgram() {
+  if (!existsSync(requirementsFile)) {
+    fail(`missing dmgbuild requirements file: ${requirementsFile}`);
+  }
   // One JSON line: sys.version can hold a newline (the python3 of macOS puts
   // its compiler on a second line).
   const probe = run('python3', ['-c', 'import json, sys; print(json.dumps([sys.version_info[0], sys.version_info[1], sys.version, sys.executable]))']);
@@ -178,20 +420,48 @@ function setAllowIcon(stage, file) {
   }
 }
 
+function validateDmgAssets(cfg) {
+  const requiredFiles = [
+    join(dmgFiles, 'background.svg'),
+    join(dmgFiles, 'Allow Dez.applescript'),
+    join(dmgFiles, 'allow-icon.svg'),
+    join(dmgFiles, 'README.txt'),
+    join(dmgFiles, 'settings.py'),
+    cfg.icnsPath
+  ];
+  for (const file of requiredFiles) {
+    if (!existsSync(file)) {
+      fail(`required DMG asset is missing: ${file}`);
+    }
+  }
+}
+
 if (process.platform !== 'darwin') {
   fail('the macOS DMG can only be made on macOS.');
 }
 
-const tauriConfig = JSON.parse(readFileSync(join(tauriDir, 'tauri.conf.json'), 'utf8'));
-const productName = tauriConfig.productName;
-const app = join(bundleDir, 'macos', `${productName}.app`);
-const output = join(bundleDir, 'dmg', `${productName}_${tauriConfig.version}_aarch64.dmg`);
-
-if (!existsSync(app)) {
-  fail(`${app} is missing. Build it first: tauri build --target aarch64-apple-darwin --bundles app (npm run build:macos:dmg does both).`);
+const cliOpts = parseArgs(process.argv.slice(2));
+const cfg = loadVulpiConfig();
+const arch = normalizeArch(cliOpts.arch) || cfg.configuredArch || normalizeArch(process.arch);
+if (!supportedArchs.has(arch)) {
+  fail(`unsupported macOS architecture "${arch}"; expected one of: ${[...supportedArchs].join(', ')}`);
 }
 
-const builtAppProblem = signatureProblem(app, tauriConfig.identifier);
+validateDmgAssets(cfg);
+const app = resolveAppBundle(cliOpts.app, cfg.productName);
+const output = cliOpts.output
+  ? resolve(root, cliOpts.output)
+  : join(root, 'target', 'package', `${cfg.productName}_${cfg.version}_${arch}.dmg`);
+
+const plistUpdated = mergeCustomInfoPlist(app);
+const resourcesUpdated = ensureBundleResources(app, cfg);
+validateAppBundle(app, cfg);
+
+if (plistUpdated || resourcesUpdated || signatureProblem(app, cfg.identifier)) {
+  signAppBundle(app, cfg);
+}
+
+const builtAppProblem = signatureProblem(app, cfg.identifier);
 if (builtAppProblem) {
   fail(`${app}: ${builtAppProblem}`);
 }
@@ -221,8 +491,8 @@ const result = spawnSync(dmgbuild, [
   '-s', join(dmgFiles, 'settings.py'),
   '-D', `app=${app}`,
   '-D', `stage=${stage}`,
-  '-D', `volume_icon=${join(tauriDir, 'icons', 'icon.icns')}`,
-  productName,
+  '-D', `volume_icon=${cfg.icnsPath}`,
+  cfg.productName,
   output
 ], { stdio: 'inherit' });
 
@@ -230,10 +500,10 @@ if (result.error || result.status !== 0 || !existsSync(output)) {
   fail(`dmgbuild did not make the DMG (its output is above).${result.error ? `\n${result.error.message}` : ''}`);
 }
 
-const dmgProblem = appInDmgProblem(output, `${productName}.app`, tauriConfig.identifier);
+const dmgProblem = appInDmgProblem(output, `${cfg.productName}.app`, cfg.identifier);
 if (dmgProblem) {
   rmSync(output, { force: true });
-  fail(`the ${productName}.app in the DMG: ${dmgProblem}`);
+  fail(`the ${cfg.productName}.app in the DMG: ${dmgProblem}`);
 }
 
 console.log(`build-macos-dmg: wrote ${output}`);

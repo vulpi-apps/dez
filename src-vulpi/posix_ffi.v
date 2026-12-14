@@ -1,6 +1,15 @@
 module main
 
-$if !windows {
+$if windows {
+	#include <windows.h>
+
+	fn C.GetFileAttributesExW(lpFileName &u16, fInfoLevelId int, lpFileInformation voidptr) int
+	fn C.CreateFileW(lpFileName &u16, dwDesiredAccess u32, dwShareMode u32, lpSecurityAttributes voidptr, dwCreationDisposition u32, dwFlagsAndAttributes u32, hTemplateFile voidptr) voidptr
+	fn C.GetFileInformationByHandle(hFile voidptr, lpFileInformation voidptr) int
+	fn C.CloseHandle(hObject voidptr) int
+	fn C.GetLastError() u32
+	fn C.MoveFileExW(lpExistingFileName &u16, lpNewFileName &u16, dwFlags u32) int
+} $else {
 	#include <errno.h>
 	#include <fcntl.h>
 	#include <signal.h>
@@ -8,6 +17,172 @@ $if !windows {
 	#include <sys/stat.h>
 	#include <sys/wait.h>
 	#include <unistd.h>
+}
+
+const win32_file_attribute_directory = u32(0x00000010)
+const win32_file_attribute_reparse_point = u32(0x00000400)
+const win32_get_file_ex_info_standard = int(0)
+const win32_error_file_not_found = u32(2)
+const win32_error_path_not_found = u32(3)
+const win32_error_invalid_name = u32(123)
+const win32_file_share_all = u32(0x00000007)
+const win32_open_existing = u32(3)
+const win32_file_flag_backup_semantics = u32(0x02000000)
+const win32_movefile_replace_existing = u32(0x00000001)
+const win32_movefile_copy_allowed = u32(0x00000002)
+const win32_movefile_write_through = u32(0x00000008)
+const win32_filetime_epoch_diff = u64(116444736000000000)
+const win32_filetime_ticks_per_sec = u64(10000000)
+
+struct Win32FileTime {
+	low_date_time  u32
+	high_date_time u32
+}
+
+struct Win32FileAttributeData {
+mut:
+	file_attributes u32
+	creation_time   Win32FileTime
+	last_access     Win32FileTime
+	last_write      Win32FileTime
+	file_size_high  u32
+	file_size_low   u32
+}
+
+struct Win32ByHandleFileInfo {
+mut:
+	file_attributes u32
+	creation_time   Win32FileTime
+	last_access     Win32FileTime
+	last_write      Win32FileTime
+	volume_serial   u32
+	file_size_high  u32
+	file_size_low   u32
+	number_of_links u32
+	file_index_high u32
+	file_index_low  u32
+}
+
+fn win32_filetime_to_unix_secs(ft Win32FileTime) u64 {
+	ticks := (u64(ft.high_date_time) << 32) | u64(ft.low_date_time)
+	if ticks <= win32_filetime_epoch_diff {
+		return u64(0)
+	}
+	return (ticks - win32_filetime_epoch_diff) / win32_filetime_ticks_per_sec
+}
+
+fn win32_is_missing_error(code u32) bool {
+	return code == win32_error_file_not_found || code == win32_error_path_not_found
+		|| code == win32_error_invalid_name
+}
+
+fn win32_normalize_path(path string) string {
+	return path.replace('/', '\\')
+}
+
+fn win32_lstat(path string) !PosixStat {
+	$if windows {
+		if path.len == 0 {
+			return PosixStat{
+				exists: false
+			}
+		}
+		norm := win32_normalize_path(path)
+		wpath := norm.to_wide()
+		defer {
+			unsafe { free(wpath) }
+		}
+		mut fad := Win32FileAttributeData{}
+		ok := C.GetFileAttributesExW(wpath, win32_get_file_ex_info_standard, voidptr(&fad))
+		if ok == 0 {
+			code := C.GetLastError()
+			if win32_is_missing_error(code) {
+				return PosixStat{
+					exists: false
+				}
+			}
+			return error('Failed to stat path (win32 error ${code})')
+		}
+		is_lnk := (fad.file_attributes & win32_file_attribute_reparse_point) != 0
+		is_dir := (fad.file_attributes & win32_file_attribute_directory) != 0
+		is_reg := !is_dir && !is_lnk
+		size := (u64(fad.file_size_high) << 32) | u64(fad.file_size_low)
+		mtime := win32_filetime_to_unix_secs(fad.last_write)
+		return PosixStat{
+			exists: true
+			is_reg: is_reg
+			is_dir: is_dir
+			is_lnk: is_lnk
+			size:   size
+			mtime:  mtime
+		}
+	}
+	return error('win32_lstat is only available on Windows')
+}
+
+fn win32_stat(path string) !PosixStat {
+	$if windows {
+		lst := win32_lstat(path)!
+		if !lst.exists || !lst.is_lnk {
+			return lst
+		}
+		norm := win32_normalize_path(path)
+		wpath := norm.to_wide()
+		defer {
+			unsafe { free(wpath) }
+		}
+		handle := C.CreateFileW(wpath, u32(0), win32_file_share_all, unsafe { nil }, win32_open_existing,
+			win32_file_flag_backup_semantics, unsafe { nil })
+		invalid_handle := unsafe { voidptr(isize(-1)) }
+		if handle == invalid_handle || handle == unsafe { nil } {
+			code := C.GetLastError()
+			if win32_is_missing_error(code) {
+				return PosixStat{
+					exists: false
+				}
+			}
+			return error('Failed to open path for stat (win32 error ${code})')
+		}
+		defer {
+			C.CloseHandle(handle)
+		}
+		mut info := Win32ByHandleFileInfo{}
+		if C.GetFileInformationByHandle(handle, voidptr(&info)) == 0 {
+			code := C.GetLastError()
+			return error('Failed to query file metadata (win32 error ${code})')
+		}
+		is_dir := (info.file_attributes & win32_file_attribute_directory) != 0
+		is_reg := !is_dir
+		size := (u64(info.file_size_high) << 32) | u64(info.file_size_low)
+		mtime := win32_filetime_to_unix_secs(info.last_write)
+		return PosixStat{
+			exists: true
+			is_reg: is_reg
+			is_dir: is_dir
+			is_lnk: false
+			size:   size
+			mtime:  mtime
+		}
+	}
+	return error('win32_stat is only available on Windows')
+}
+
+fn win32_replace_file(src string, dst string) ! {
+	$if windows {
+		wsrc := win32_normalize_path(src).to_wide()
+		wdst := win32_normalize_path(dst).to_wide()
+		defer {
+			unsafe { free(wsrc) }
+			unsafe { free(wdst) }
+		}
+		flags := win32_movefile_replace_existing | win32_movefile_copy_allowed | win32_movefile_write_through
+		if C.MoveFileExW(wsrc, wdst, flags) == 0 {
+			code := C.GetLastError()
+			return error('Failed to move file (win32 error ${code})')
+		}
+		return
+	}
+	return error('win32_replace_file is only available on Windows')
 }
 
 $if !windows {
@@ -67,7 +242,9 @@ struct PosixStat {
 }
 
 fn posix_lstat(path string) !PosixStat {
-	$if !windows {
+	$if windows {
+		return win32_lstat(path)
+	} $else {
 		mut st := C.stat{}
 		rc := C.lstat(&char(path.str), &st)
 		if rc != 0 {
@@ -90,11 +267,12 @@ fn posix_lstat(path string) !PosixStat {
 			mtime:  mtime
 		}
 	}
-	return error('Unsupported OS')
 }
 
 fn posix_stat(path string) !PosixStat {
-	$if !windows {
+	$if windows {
+		return win32_stat(path)
+	} $else {
 		mut st := C.stat{}
 		rc := C.stat(&char(path.str), &st)
 		if rc != 0 {
@@ -117,5 +295,4 @@ fn posix_stat(path string) !PosixStat {
 			mtime:  mtime
 		}
 	}
-	return error('Unsupported OS')
 }

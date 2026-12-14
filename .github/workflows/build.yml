@@ -120,5 +120,4 @@ jobs:
         run: npx vulpi build --profile release
 
       - name: Run V backend unit tests
-        if: runner.os != 'Windows'
         run: v -cc ${{ matrix.v_cc }} test src-vulpi

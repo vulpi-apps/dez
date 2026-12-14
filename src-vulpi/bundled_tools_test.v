@@ -20,7 +20,9 @@ fn setup_test_tools_env(tag string) string {
 	os.write_file(os.join_path(res, 'libs', 'import_map.json'), '{"imports":{}}') or {}
 	os.write_file(os.join_path(res, 'builtin-apps', 'dez-cuts', 'main.ts'), 'console.log("ok")') or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	os.setenv('XDG_CACHE_HOME', cache, true)
+	os.setenv('LOCALAPPDATA', cache, true)
 	set_resource_dir(res)
 	return tmp
 }

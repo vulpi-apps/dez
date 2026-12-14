@@ -1,6 +1,6 @@
 {
   "$schema": "https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json",
-  "app_id": "com.dez.app",
+  "app_id": "com.taoeffect.dez",
   "name": "Dez",
   "version": "0.61.0",
   "entry": "src-vulpi/main.v",

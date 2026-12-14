@@ -4,7 +4,7 @@ import crypto.sha256
 import json2
 import os
 
-pub const git_lfs_pointer_prefix = 'version https://git-lfs.github.com/spec/v1\n'
+pub const git_lfs_pointer_prefix = 'version https://git-lfs.github.com/spec/v1'
 
 pub struct ManifestEntry {
 pub:
@@ -25,7 +25,14 @@ pub fn is_git_lfs_pointer(data []u8) bool {
 	if data.len < git_lfs_pointer_prefix.len || data.len > 1024 {
 		return false
 	}
-	return data[..git_lfs_pointer_prefix.len].bytestr() == git_lfs_pointer_prefix
+	if data[..git_lfs_pointer_prefix.len].bytestr() != git_lfs_pointer_prefix {
+		return false
+	}
+	if data.len == git_lfs_pointer_prefix.len {
+		return true
+	}
+	next := data[git_lfs_pointer_prefix.len]
+	return next == `\n` || next == `\r`
 }
 
 pub fn is_valid_sha256_hex(hex string) bool {
@@ -88,6 +95,26 @@ fn entry_from_map(rel_hint string, m map[string]json2.Any) !ManifestEntry {
 	}
 }
 
+fn parse_entries_node(node json2.Any, field_name string) ![]ManifestEntry {
+	mut out := []ManifestEntry{}
+	match node {
+		[]json2.Any {
+			for item in node {
+				out << entry_from_map('', item.as_map())!
+			}
+		}
+		map[string]json2.Any {
+			for k, v in node {
+				out << entry_from_map(k, v.as_map())!
+			}
+		}
+		else {
+			return error('Unsupported manifest ${field_name} field.')
+		}
+	}
+	return out
+}
+
 pub fn parse_manifest_entries(raw_json string) ![]ManifestEntry {
 	doc := json2.decode[json2.Any](raw_json) or { return error('Malformed manifest JSON.') }
 	mut out := []ManifestEntry{}
@@ -98,23 +125,16 @@ pub fn parse_manifest_entries(raw_json string) ![]ManifestEntry {
 			}
 		}
 		map[string]json2.Any {
+			mut matched_container := false
 			if files_node := doc['files'] {
-				match files_node {
-					[]json2.Any {
-						for item in files_node {
-							out << entry_from_map('', item.as_map())!
-						}
-					}
-					map[string]json2.Any {
-						for k, v in files_node {
-							out << entry_from_map(k, v.as_map())!
-						}
-					}
-					else {
-						return error('Unsupported manifest files field.')
-					}
-				}
-			} else {
+				matched_container = true
+				out << parse_entries_node(files_node, 'files')!
+			}
+			if fonts_node := doc['fonts'] {
+				matched_container = true
+				out << parse_entries_node(fonts_node, 'fonts')!
+			}
+			if !matched_container {
 				for k, v in doc {
 					if k.starts_with('$') || k == 'version' || k == 'base_dir' {
 						continue
@@ -130,30 +150,48 @@ pub fn parse_manifest_entries(raw_json string) ![]ManifestEntry {
 			return error('Unsupported manifest root type.')
 		}
 	}
+	if out.len == 0 {
+		return error('Manifest contains no verifiable entries.')
+	}
 	return out
 }
 
 pub fn verify_manifest_dir(manifest_path string, base_dir string, skip_lfs_pointers bool) !ManifestCheckReport {
+	if !os.is_file(manifest_path) {
+		return error('Manifest file is missing: ${manifest_path}')
+	}
 	raw := os.read_file(manifest_path) or { return error('Failed to read manifest: ${err}') }
 	entries := parse_manifest_entries(raw)!
 	mut report := ManifestCheckReport{}
 	for entry in entries {
 		parts := entry.rel_path.split('/')
 		full := os.join_path(base_dir, ...parts)
-		if os.is_link(full) {
+		st := posix_lstat(full) or {
+			report.failures << '${entry.rel_path}: stat failed (${err})'
+			continue
+		}
+		if !st.exists {
+			report.failures << '${entry.rel_path}: missing file'
+			continue
+		}
+		if st.is_lnk {
 			report.failures << '${entry.rel_path}: symlinks are not allowed'
 			continue
 		}
-		if !os.is_file(full) {
-			report.failures << '${entry.rel_path}: missing file'
+		if !st.is_reg {
+			report.failures << '${entry.rel_path}: not a regular file'
 			continue
 		}
 		data := os.read_bytes(full) or {
 			report.failures << '${entry.rel_path}: unreadable (${err})'
 			continue
 		}
-		if skip_lfs_pointers && is_git_lfs_pointer(data) {
-			report.skipped_lfs++
+		if is_git_lfs_pointer(data) {
+			if skip_lfs_pointers {
+				report.skipped_lfs++
+			} else {
+				report.failures << '${entry.rel_path}: unresolved Git LFS pointer (run git lfs pull)'
+			}
 			continue
 		}
 		if expected_sz := entry.size {
@@ -169,21 +207,28 @@ pub fn verify_manifest_dir(manifest_path string, base_dir string, skip_lfs_point
 		}
 		report.checked++
 	}
+	if report.failures.len == 0 && report.checked == 0 && (!skip_lfs_pointers || report.skipped_lfs == 0) {
+		return error('Manifest verification checked zero entries: ${manifest_path}')
+	}
 	return report
 }
 
 pub fn verify_all_resource_manifests(res_dir string, skip_lfs_pointers bool) !ManifestCheckReport {
 	mut total := ManifestCheckReport{}
-	for sub in ['fonts', 'libs', 'binaries'] {
+	for sub in ['fonts', 'libs'] {
 		dir := os.join_path(res_dir, sub)
 		mpath := os.join_path(dir, 'manifest.json')
 		if !os.is_file(mpath) {
+			total.failures << '${sub}/manifest.json: missing required resource manifest'
 			continue
 		}
 		rep := verify_manifest_dir(mpath, dir, skip_lfs_pointers)!
 		total.checked += rep.checked
 		total.skipped_lfs += rep.skipped_lfs
 		total.failures << rep.failures
+	}
+	if total.failures.len == 0 && total.checked == 0 && (!skip_lfs_pointers || total.skipped_lfs == 0) {
+		return error('Resource manifest verification checked zero entries in ${res_dir}')
 	}
 	return total
 }

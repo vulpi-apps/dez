@@ -14,6 +14,7 @@ fn setup_test_frames_env(tag string) string {
 	os.write_file(os.join_path(res, 'builtin-apps', 'dez-cuts', 'index.html'), '<h1>Cuts</h1>') or {}
 	os.write_file(os.join_path(res, 'libs', 'chart', 'mod.js'), 'export const v = 1;') or {}
 	os.setenv('HOME', home, true)
+	os.setenv('USERPROFILE', home, true)
 	set_resource_dir(res)
 	return tmp
 }
