@@ -68,30 +68,71 @@ pub fn dez_all_command_names() []string {
 		'window.unmaximize',
 		'window.is_maximized',
 		'window.minimize',
+		'window.is_minimized',
 		'window.show',
 		'window.hide',
+		'window.focus',
+		'window.is_focused',
 		'window.set_title',
+		'window.set_size',
+		'window.set_position',
 		'window.set_fullscreen',
 		'window.is_fullscreen',
+		'window.inner_size',
+		'window.outer_size',
+		'window.outer_position',
+		'window.scale_factor',
+		'window.available_monitors',
+		'window.primary_monitor',
+		'window.open_devtools',
+		'window.gdk_backend',
 		'window.close',
 		'menu.popup',
+		'menu.set',
 		'menu.set_app_menu',
+		'menu.set_accelerator',
+		'menu.set_checked',
+		'menu.set_enabled',
 		'dialog.open',
 		'dialog.save',
+		'dialog.message',
 		'fs.read',
+		'fs.read_bytes',
 		'fs.write',
+		'fs.write_bytes',
 		'fs.stat',
 		'fs.exists',
+		'fs.list',
 		'fs.readdir',
+		'fs.mkdir',
+		'fs.remove',
+		'fs.copy',
+		'fs.move',
+		'fs.tree',
+		'fs.canonical_path',
+		'fs.export_file',
+		'fs.temp_folders',
 		'opener.open_url',
 		'opener.open_path',
 		'opener.reveal_item',
+		'opener.reveal_in_dir',
 		'idle.user_idle_ms',
 		'notification.show',
 		'file_drop.paths',
+		'file_drop.dragged_paths',
+		'file_drop.grant_paths',
 		'paths.app_data',
+		'paths.app_data_dir',
+		'paths.app_config_dir',
 		'paths.cache',
+		'paths.app_cache_dir',
+		'paths.app_log_dir',
+		'paths.home_dir',
+		'paths.temp_dir',
 		'paths.resource',
+		'paths.resource_dir',
+		'paths.executable_dir',
+		'paths.resolve_resource',
 		'get_provider_secret',
 		'get_copilot_chat_token',
 		'save_provider_secret',
@@ -131,6 +172,22 @@ pub fn dez_all_command_names() []string {
 		'cancel_bundled_tool',
 		'write_bundled_tool_input',
 	]
+}
+
+fn dez_navigation_filter(target_url string, is_main_frame bool) bool {
+	if is_main_frame {
+		return allows_navigation(target_url)
+	}
+	trimmed := target_url.trim_space()
+	if trimmed.len == 0 || trimmed == 'about:blank' {
+		return true
+	}
+	return trimmed.starts_with('dezapp://localhost/')
+		|| trimmed == 'dezapp://localhost'
+		|| trimmed.starts_with('http://dezapp.localhost/')
+		|| trimmed == 'http://dezapp.localhost'
+		|| trimmed.starts_with('vulpi://app/')
+		|| trimmed == 'vulpi://app'
 }
 
 fn build_dez_backend() !&runtime.WebviewBackend {
@@ -182,14 +239,14 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 		perms:                      perms
 		manifest_json:              load_capabilities_manifest_json()
 		async_workers:              4
-		allow_subframe_origins:     ['dezapp://localhost', 'http://dezapp.localhost',
-			'asset://localhost', 'http://asset.localhost']
+		allow_subframe_origins:     []string{}
 		navigation_allowlist:       ['vulpi://app', 'dezapp://localhost', 'http://dezapp.localhost',
 			'http://localhost:1420', 'http://127.0.0.1:1420']
 		allow_remote_navigation:    false
 		allow_insecure_http:        launch_url.starts_with('http://localhost') || launch_url.starts_with('http://127.0.0.1')
 		user_data_folder:           app_dir
 		app_id:                     'com.dez.app'
+		app_name:                   'Dez'
 		assets:                     assets
 		min_width:                  600
 		min_height:                 400
@@ -199,6 +256,7 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 		content_rules_json:         dez_rule_list
 		disable_link_preconnect:    true
 		disable_webrtc:             true
+		navigation_filter:          dez_navigation_filter
 	}
 
 	mut backend := runtime.new_webview_backend(cfg)!
@@ -214,6 +272,19 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 	scoped := fs.new_scoped_fs(app_dir)!
 	mut logger := log.new_logger(.info)
 	ads := adapters.new_adapters(scoped, mut logger, perms, 'main', origin)
+	res_dir_str := resource_dir() or { '' }
+	c_dir_str := cache_dir() or { '' }
+	h_dir_str := home_dir() or { '' }
+	ads.set_root_config(fs.RootConfig{
+		app_id:         'com.dez.app'
+		app_dir:        app_dir
+		app_data_dir:   app_dir
+		app_config_dir: app_dir
+		app_cache_dir:  c_dir_str
+		resource_dir:   res_dir_str
+		home_dir:       h_dir_str
+		temp_dir:       os.temp_dir()
+	})
 	backend.register_adapters(ads)!
 
 	register_dez_commands(mut backend)

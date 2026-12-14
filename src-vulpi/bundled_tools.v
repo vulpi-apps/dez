@@ -2,8 +2,9 @@ module main
 
 import os
 import sync
-import time
+import vulpi.capabilities
 import vulpi.plugins.confinement
+import vulpi.plugins.sidecar
 
 pub const bundled_tools_list = ['dez-ffmpeg', 'dez-ffprobe', 'dez-deno']
 pub const kept_cancels = 16
@@ -49,7 +50,7 @@ pub fn tool_event_end(kind string, code ?int) string {
 	if c := code {
 		return '{"kind":"end","data":{"kind":${json_quote(kind)},"code":${c}}}'
 	}
-	return '{"kind":"end","data":{"kind":${json_quote(kind)},"code":null}}'
+	return '{"kind":"end","data":{"kind":${json_quote(kind)}}}'
 }
 
 pub type ToolEmitFn = fn (event_json string)
@@ -619,6 +620,10 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 
 		final_args << 'run'
 		final_args << '--no-prompt'
+		final_args << '--no-remote'
+		final_args << '--no-npm'
+		final_args << '--no-config'
+		final_args << '--no-lock'
 		final_args << '--v8-flags=--max-old-space-size=${default_deno_memory_mb}'
 		final_args << '--allow-read=${deno_reads.join(',')}'
 		final_args << '--allow-write=${deno_writes.join(',')}'
@@ -667,7 +672,7 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 		append_create_paths: append_create_paths
 		allow_network:       false
 		timeout_ms:          timeout_ms
-		mandatory:           true
+		mandatory:           run.program == 'dez-deno'
 	})
 	confinement.validate_policy(policy)!
 
@@ -685,65 +690,11 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 // --- Active Runs, Cancellation, Stdin Queue & Shutdown ---
 
 @[heap]
-struct ToolRunHandle {
-mut:
-	mu          sync.Mutex
-	run_id      string
-	cancelled   bool
-	finished    bool
-	stdin_queue []string
-	proc        &os.Process = unsafe { nil }
-}
-
-fn (mut h ToolRunHandle) is_cancelled() bool {
-	h.mu.@lock()
-	c := h.cancelled
-	h.mu.unlock()
-	return c
-}
-
-fn (mut h ToolRunHandle) cancel() {
-	h.mu.@lock()
-	h.cancelled = true
-	mut p := h.proc
-	h.mu.unlock()
-	if p != unsafe { nil } {
-		p.signal_pgkill()
-	}
-}
-
-fn (mut h ToolRunHandle) enqueue_input(data string) ! {
-	h.mu.@lock()
-	defer {
-		h.mu.unlock()
-	}
-	if h.finished || h.cancelled {
-		return error('Tool run has already ended.')
-	}
-	if h.stdin_queue.len >= input_queue_limit {
-		return error('Tool input queue is full.')
-	}
-	h.stdin_queue << data
-}
-
-fn (mut h ToolRunHandle) drain_input() []string {
-	h.mu.@lock()
-	defer {
-		h.mu.unlock()
-	}
-	if h.stdin_queue.len == 0 {
-		return []string{}
-	}
-	out := h.stdin_queue.clone()
-	h.stdin_queue.clear()
-	return out
-}
-
-@[heap]
 struct ToolRunRegistry {
 mut:
-	mu           &sync.Mutex = sync.new_mutex()
-	active       map[string]&ToolRunHandle
+	mu           &sync.Mutex             = sync.new_mutex()
+	mgr          &sidecar.SidecarManager = sidecar.new_sidecar_manager(sidecar.Registry{})
+	profiles     map[string]sidecar.SidecarProfile
 	kept_cancels []string
 }
 
@@ -772,36 +723,155 @@ pub fn cancel_bundled_tool(run_id string) bool {
 	mut reg := unsafe { g_tool_runs }
 	reg.mu.@lock()
 	record_kept_cancel_unlocked(mut reg, run_id)
-	mut handle := reg.active[run_id] or {
-		reg.mu.unlock()
-		return false
-	}
+	mut mgr := reg.mgr
 	reg.mu.unlock()
-	handle.cancel()
-	return true
+	return mgr.cancel_run(run_id)
 }
 
 pub fn write_bundled_tool_input(run_id string, data string) ! {
 	mut reg := unsafe { g_tool_runs }
 	reg.mu.@lock()
-	mut handle := reg.active[run_id] or {
-		reg.mu.unlock()
-		return error('Tool run is not active.')
-	}
+	mut mgr := reg.mgr
 	reg.mu.unlock()
-	handle.enqueue_input(data)!
+	_ = mgr.write_stdin(run_id, data.bytes())!
 }
 
 pub fn stop_all_runs() {
 	mut reg := unsafe { g_tool_runs }
 	reg.mu.@lock()
-	mut handles := []&ToolRunHandle{}
-	for _, h in reg.active {
-		handles << h
-	}
+	mut mgr := reg.mgr
 	reg.mu.unlock()
-	for mut h in handles {
-		h.cancel()
+	mgr.shutdown()
+}
+
+fn ensure_sidecar_profile(mut reg ToolRunRegistry, program string, executable string, max_output u64) !&sidecar.SidecarManager {
+	is_deno := program == 'dez-deno'
+	desired := sidecar.SidecarProfile{
+		name:                  program
+		executable:            executable
+		allow_dynamic_args:    true
+		arg_rules:             [
+			sidecar.ArgRule{
+				name:       'arg'
+				kind:       .regex
+				pattern:    '.*'
+				required:   false
+				repeatable: true
+				max_repeat: sidecar.max_sidecar_args
+			},
+		]
+		clear_env:             true
+		sanitize_path:         true
+		confinement:           confinement.ConfinementPolicy{
+			mandatory:        is_deno
+			allow_network:    false
+			deny_raw_sockets: true
+			deny_ptrace:      true
+			deny_symlinks:    true
+			strict_seccomp:   true
+		}
+		mandatory_confinement: is_deno
+		allow_system_runtime:  true
+		max_output_bytes:      max_output
+	}
+	reg.mu.@lock()
+	defer {
+		reg.mu.unlock()
+	}
+	existing := reg.profiles[program] or { sidecar.SidecarProfile{} }
+	if existing.executable != executable || existing.max_output_bytes != max_output
+		|| existing.mandatory_confinement != is_deno {
+		reg.profiles[program] = desired
+		mut new_reg := sidecar.Registry{}
+		mut live_keys := []string{}
+		for name, prof in reg.profiles {
+			if os.is_file(prof.executable) {
+				new_reg.register_profile(prof)!
+				live_keys << name
+			}
+		}
+		for stale in reg.profiles.keys() {
+			if stale !in live_keys {
+				reg.profiles.delete(stale)
+			}
+		}
+		reg.mgr.set_registry(new_reg)
+	}
+	return reg.mgr
+}
+
+@[heap]
+struct ToolStreamBridge {
+	emit ToolEmitFn @[required]
+mut:
+	mu      sync.Mutex
+	out_dec TextDecoder
+	err_dec TextDecoder
+	ended   bool
+}
+
+fn (mut b ToolStreamBridge) mark_ended() bool {
+	b.mu.@lock()
+	defer {
+		b.mu.unlock()
+	}
+	if b.ended {
+		return false
+	}
+	b.ended = true
+	return true
+}
+
+fn (mut b ToolStreamBridge) handle_event(ev sidecar.SidecarStreamEvent) {
+	match ev.kind {
+		.stdout {
+			b.mu.@lock()
+			text := b.out_dec.push(ev.chunk)
+			b.mu.unlock()
+			emit_chunked_text('stdout', text, b.emit)
+		}
+		.stderr {
+			b.mu.@lock()
+			text := b.err_dec.push(ev.chunk)
+			b.mu.unlock()
+			emit_chunked_text('stderr', text, b.emit)
+		}
+		.exit {
+			b.mu.@lock()
+			rem_out := b.out_dec.finish()
+			rem_err := b.err_dec.finish()
+			already := b.ended
+			b.ended = true
+			b.mu.unlock()
+			emit_chunked_text('stdout', rem_out, b.emit)
+			emit_chunked_text('stderr', rem_err, b.emit)
+			if !already {
+				b.emit(tool_event_end('exited', ev.exit_code))
+			}
+		}
+		.error {
+			b.mu.@lock()
+			rem_out := b.out_dec.finish()
+			rem_err := b.err_dec.finish()
+			already := b.ended
+			b.ended = true
+			b.mu.unlock()
+			emit_chunked_text('stdout', rem_out, b.emit)
+			emit_chunked_text('stderr', rem_err, b.emit)
+			if already {
+				return
+			}
+			if ev.code == 'cancelled' {
+				b.emit(tool_event_end('cancelled', none))
+			} else if ev.code == 'timeout' {
+				b.emit(tool_event_end('timedOut', none))
+			} else if ev.code == 'output_limit' {
+				b.emit(tool_event_end('outputTooLarge', none))
+			} else {
+				b.emit(tool_event_output('stderr', ev.message))
+				b.emit(tool_event_end('exited', 1))
+			}
+		}
 	}
 }
 
@@ -844,150 +914,66 @@ pub fn run_bundled_tool_with_opts(run ToolRun, allow_system bool, emit ToolEmitF
 	}
 
 	mut reg := unsafe { g_tool_runs }
-	mut handle := &ToolRunHandle{
-		run_id: run.run_id
-	}
-	reg.mu.@lock()
-	if run.run_id in reg.active {
-		reg.mu.unlock()
-		emit(tool_event_output('stderr', 'Tool run ID already active.'))
+	mut mgr := ensure_sidecar_profile(mut reg, run.program, prep.executable, prep.max_output) or {
+		emit(tool_event_output('stderr', err.msg()))
 		emit(tool_event_end('exited', 1))
 		return
 	}
-	if run.run_id in reg.kept_cancels {
-		reg.mu.unlock()
-		emit(tool_event_end('cancelled', none))
+
+	mut grants := capabilities.new_grant_registry()
+	grants.grant(capabilities.GrantRequest{
+		path:       prep.work_dir
+		mode:       .dir
+		webview_id: 'main'
+	}) or {
+		emit(tool_event_output('stderr', err.msg()))
+		emit(tool_event_end('exited', 1))
 		return
 	}
-	reg.active[run.run_id] = handle
-	reg.mu.unlock()
 
-	defer {
-		handle.mu.@lock()
-		handle.finished = true
-		handle.mu.unlock()
-		reg.mu.@lock()
-		reg.active.delete(run.run_id)
-		reg.mu.unlock()
+	mut bridge := &ToolStreamBridge{
+		emit: emit
 	}
+	init_stdin := run.stdin_text or { '' }
+	close_on_spawn := !run.stdin && init_stdin.len == 0
 
-	if init_stdin := run.stdin_text {
-		if init_stdin.len > 0 {
-			handle.enqueue_input(init_stdin) or {}
-		}
-	}
-
-	mut proc := os.new_process(prep.executable)
-	proc.set_args(prep.args)
-	proc.set_work_folder(prep.work_dir)
-	if prep.env.len > 0 {
-		proc.set_environment(prep.env)
-	}
-	proc.use_pgroup = true
-	proc.set_redirect_stdio()
-	if !run.stdin && run.stdin_text == none {
-		$if !windows {
-			proc.set_stdin_path('/dev/null')
-		}
-	}
-	proc.run()
-
-	handle.mu.@lock()
-	handle.proc = proc
-	cancelled_early := handle.cancelled
-	handle.mu.unlock()
-	if cancelled_early {
-		proc.signal_pgkill()
-	}
-
-	mut out_dec := TextDecoder{}
-	mut err_dec := TextDecoder{}
-	mut budget := new_output_budget(prep.max_output)
-	deadline := time.now().add(time.Duration(prep.timeout_ms) * time.millisecond)
-	mut end_kind := 'exited'
-
-	for {
-		// Flush queued stdin writes
-		queued := handle.drain_input()
-		for chunk in queued {
-			proc.stdin_write(chunk)
-		}
-
-		mut made_progress := false
-		if proc.is_pending(.stdout) {
-			chunk := proc.stdout_read()
-			if chunk.len > 0 {
-				made_progress = true
-				if !budget.consume(chunk.len) {
-					end_kind = 'outputTooLarge'
-					proc.signal_pgkill()
-					break
-				}
-				decoded := out_dec.push(chunk.bytes())
-				emit_chunked_text('stdout', decoded, emit)
-			}
-		}
-		if proc.is_pending(.stderr) {
-			chunk := proc.stderr_read()
-			if chunk.len > 0 {
-				made_progress = true
-				if !budget.consume(chunk.len) {
-					end_kind = 'outputTooLarge'
-					proc.signal_pgkill()
-					break
-				}
-				decoded := err_dec.push(chunk.bytes())
-				emit_chunked_text('stderr', decoded, emit)
-			}
-		}
-
-		if handle.is_cancelled() {
-			end_kind = 'cancelled'
-			proc.signal_pgkill()
-			break
-		}
-
-		if time.now() > deadline {
-			end_kind = 'timedOut'
-			proc.signal_pgkill()
-			break
-		}
-
-		if !proc.is_alive() {
-			// Drain any remaining buffered pipe output
-			rem_out := proc.stdout_slurp()
-			if rem_out.len > 0 {
-				if !budget.consume(rem_out.len) {
-					end_kind = 'outputTooLarge'
-				} else {
-					emit_chunked_text('stdout', out_dec.push(rem_out.bytes()), emit)
-				}
-			}
-			rem_err := proc.stderr_slurp()
-			if rem_err.len > 0 && end_kind == 'exited' {
-				if !budget.consume(rem_err.len) {
-					end_kind = 'outputTooLarge'
-				} else {
-					emit_chunked_text('stderr', err_dec.push(rem_err.bytes()), emit)
-				}
-			}
-			break
-		}
-
-		if !made_progress {
-			time.sleep(10 * time.millisecond)
-		}
-	}
-
-	proc.wait()
-	exit_code := proc.code
-	proc.close()
-
-	if end_kind == 'exited' {
-		emit_chunked_text('stdout', out_dec.finish(), emit)
-		emit_chunked_text('stderr', err_dec.finish(), emit)
-		emit(tool_event_end('exited', exit_code))
+	timeout_i := if prep.timeout_ms > u64(max_i32) {
+		max_i32
 	} else {
-		emit(tool_event_end(end_kind, none))
+		int(prep.timeout_ms)
 	}
+
+	spawned_id := mgr.spawn_streaming(run.program, sidecar.SidecarRunOptions{
+		run_id:               run.run_id
+		args:                 prep.args
+		working_dir:          prep.work_dir
+		timeout_ms:           timeout_i
+		max_output_bytes:     prep.max_output
+		grants:               grants
+		window_id:            'main'
+		confinement_override: prep.policy
+		env_override:         prep.env
+		close_stdin_on_spawn: close_on_spawn
+	}, fn [mut bridge] (ev sidecar.SidecarStreamEvent) {
+		bridge.handle_event(ev)
+	}) or {
+		if bridge.mark_ended() {
+			if err.msg().contains('cancelled') {
+				emit(tool_event_end('cancelled', none))
+			} else {
+				emit(tool_event_output('stderr', err.msg()))
+				emit(tool_event_end('exited', 1))
+			}
+		}
+		return
+	}
+
+	if init_stdin.len > 0 {
+		_ = mgr.write_stdin(spawned_id, init_stdin.bytes()) or { 0 }
+		if !run.stdin {
+			mgr.close_stdin(spawned_id) or {}
+		}
+	}
+
+	_ = mgr.wait_run(spawned_id) or { sidecar.SidecarExitResult{} }
 }

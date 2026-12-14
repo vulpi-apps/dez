@@ -17,12 +17,7 @@ pub fn app_policy(app string) string {
 	} $else {
 		'dezapp://localhost/${app}/'
 	}
-	asset_origin := $if windows {
-		'http://asset.localhost/'
-	} $else {
-		'asset://localhost/'
-	}
-	return "default-src 'none'; script-src 'self' 'unsafe-inline' blob: ${origin}; style-src 'self' 'unsafe-inline' ${origin}; img-src 'self' data: blob: ${origin} ${asset_origin}; media-src 'self' data: blob: ${origin} ${asset_origin}; font-src 'self' data: ${origin}; connect-src 'self' blob: ${origin} ${asset_origin}; worker-src 'self' blob: ${origin}; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+	return "default-src 'none'; sandbox allow-scripts; script-src ${origin} blob: data: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src ${origin} blob: data: 'unsafe-inline'; img-src ${origin} blob: data:; font-src ${origin} blob: data:; media-src ${origin} blob: data:; connect-src ${origin} blob: data:; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'"
 }
 
 fn app_response_headers(app string) map[string]string {

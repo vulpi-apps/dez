@@ -83,9 +83,14 @@ fn test_program_rules_and_confinement_policy() {
 	}, false)!
 
 	assert prep.args.contains('--no-prompt')
+	assert prep.args.contains('--no-remote')
+	assert prep.args.contains('--no-npm')
+	assert prep.args.contains('--no-config')
+	assert prep.args.contains('--no-lock')
 	assert prep.args.contains('--v8-flags=--max-old-space-size=${default_deno_memory_mb}')
 	assert prep.policy.max_data_bytes == u64(2) * 1024 * 1024 * 1024
-	assert prep.policy.max_memory_bytes == u64(2) * 1024 * 1024 * 1024
+	assert prep.policy.max_memory_bytes == 0
+	assert prep.policy.max_processes == 0
 	assert prep.policy.deny_symlinks
 	assert prep.policy.strict_seccomp
 	assert prep.policy.isolate_process_group

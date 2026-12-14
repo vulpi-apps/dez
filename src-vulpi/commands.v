@@ -621,4 +621,103 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		write_bundled_tool_input(rid, data)!
 		return 'null'
 	})
+
+	b.register_command('opener.open_path', fn (msg ipc.Message) !string {
+		trimmed := msg.payload.trim_space()
+		mut target := trimmed
+		mut open_with := ''
+		if trimmed.starts_with('{') {
+			m := decode_json_map(trimmed)!
+			target = get_req_str(m, 'path')!
+			open_with = get_str_opt(m, 'open_with', 'openWith') or { '' }
+		}
+		dez_open_allowed_path(target, open_with)!
+		return json_quote(target)
+	})
+}
+
+fn is_single_allowed_child_dir(base string, parent_segs []string, norm string) bool {
+	mut parent := base
+	for s in parent_segs {
+		parent = os.join_path(parent, s)
+	}
+	prefix := parent.trim_right('/\\') + '/'
+	norm_slash := norm.replace('\\', '/')
+	prefix_slash := prefix.replace('\\', '/')
+	if !norm_slash.starts_with(prefix_slash) {
+		return false
+	}
+	seg := norm_slash[prefix_slash.len..]
+	if seg.len == 0 || seg.contains('/') || !is_app_file_segment(seg) {
+		return false
+	}
+	mut all_parts := parent_segs.clone()
+	all_parts << seg
+	if has_link_below(base, all_parts) or { return false } {
+		return false
+	}
+	return os.is_dir(norm)
+}
+
+pub fn check_allowed_open_path(raw string) !string {
+	cleaned := raw.trim_space()
+	if cleaned.len == 0 || cleaned.contains('\0') {
+		return error('Not allowed to open path ${raw}')
+	}
+	norm := cleaned.trim_right('/\\')
+	if norm.len == 0 {
+		return error('Not allowed to open path ${raw}')
+	}
+	app_dir := app_data_dir() or { return error('Not allowed to open path ${raw}') }
+	app_norm := app_dir.trim_right('/\\')
+	res_dir := resource_dir() or { '' }
+	res_norm := res_dir.trim_right('/\\')
+
+	mut allowed := norm == app_norm && os.is_dir(norm)
+	if !allowed {
+		allowed = is_single_allowed_child_dir(app_norm, ['apps'], norm)
+			|| is_single_allowed_child_dir(app_norm, ['work'], norm)
+	}
+	if !allowed && res_norm.len > 0 {
+		allowed = is_single_allowed_child_dir(res_norm, ['builtin-apps'], norm)
+	}
+	if !allowed {
+		return error('Not allowed to open path ${raw}')
+	}
+	return norm
+}
+
+fn dez_open_allowed_path(raw string, open_with string) ! {
+	target := check_allowed_open_path(raw)!
+	$if windows {
+		exe := if open_with.len > 0 { open_with } else { 'explorer.exe' }
+		mut proc := os.new_process(os.find_abs_path_of_executable(exe) or { exe })
+		proc.set_args([target])
+		proc.run()
+		proc.wait()
+	} $else $if macos {
+		mut args := []string{}
+		if open_with.len > 0 {
+			args << '-a'
+			args << open_with
+		}
+		args << target
+		mut proc := os.new_process('/usr/bin/open')
+		proc.set_args(args)
+		proc.run()
+		proc.wait()
+		if proc.code != 0 {
+			return error('Failed to open path ${target}: exit ${proc.code}')
+		}
+	} $else {
+		exe := if open_with.len > 0 { open_with } else { 'xdg-open' }
+		resolved := os.find_abs_path_of_executable(exe) or { exe }
+		mut proc := os.new_process(resolved)
+		proc.set_args([target])
+		proc.run()
+		proc.wait()
+		if proc.code != 0 {
+			return error('Failed to open path ${target}: exit ${proc.code}')
+		}
+	}
 }
