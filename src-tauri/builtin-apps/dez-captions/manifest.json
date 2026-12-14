@@ -1,6 +1,0 @@
-{
-  "name": "dez-captions",
-  "description": "Burns animated word captions into a short vertical video (not for subtitles); a paid speech-to-text model writes the words. Needs router: venice, apimart, openrouter, or trustedrouter.",
-  "kind": "script",
-  "decode": { "audio": { "rate": 16000 } }
-}
