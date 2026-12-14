@@ -52,9 +52,6 @@ pub fn build_confinement_policy(cfg ToolConfinementConfig) confinement.Confineme
 	}
 
 	mut writes := []string{}
-	if cfg.work_dir.len > 0 {
-		writes << cfg.work_dir
-	}
 	for p in cfg.write_paths {
 		if p.len > 0 && p !in writes {
 			writes << p
@@ -62,9 +59,12 @@ pub fn build_confinement_policy(cfg ToolConfinementConfig) confinement.Confineme
 	}
 
 	mut owned := []string{}
-	if cfg.owned_write_paths.len > 0 {
-		owned = cfg.owned_write_paths.clone()
-	} else if cfg.work_dir.len > 0 {
+	for p in cfg.owned_write_paths {
+		if p.len > 0 && p !in owned {
+			owned << p
+		}
+	}
+	if owned.len == 0 && cfg.work_dir.len > 0 {
 		owned << cfg.work_dir
 	}
 

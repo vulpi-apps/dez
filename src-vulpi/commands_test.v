@@ -73,3 +73,18 @@ fn test_decode_http_body_binary_base64() {
 	}
 	assert decoded.bytes() == raw
 }
+
+fn test_opener_open_path_rejects_open_with() {
+	mut err_msg := ''
+	dez_open_allowed_path('/tmp', '/bin/sh') or { err_msg = err.msg() }
+	assert err_msg == 'Custom open_with executable is not allowed.'
+
+	for payload in ['{"path":"/tmp","open_with":"/bin/sh"}', '{"path":"/tmp","openWith":"/usr/bin/env"}'] {
+		mut msg := ''
+		_ := handle_opener_open_path(payload) or {
+			msg = err.msg()
+			''
+		}
+		assert msg == 'Custom open_with executable is not allowed.'
+	}
+}

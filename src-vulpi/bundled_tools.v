@@ -561,7 +561,7 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 
 	mut final_args := []string{}
 	mut read_paths := []string{}
-	mut write_paths := [work_dir]
+	write_paths := []string{}
 	mut owned_write_paths := [work_dir]
 	mut append_create_paths := []string{}
 	mut env := map[string]string{}
@@ -577,15 +577,14 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 			if c_dir !in read_paths {
 				read_paths << c_dir
 			}
-			if c_dir !in write_paths {
-				write_paths << c_dir
+			if c_dir !in owned_write_paths {
+				owned_write_paths << c_dir
 			}
 		}
 		if a_dir := app_data_dir() {
 			assets_dir := os.join_path(a_dir, 'assets')
 			make_private_folder(assets_dir) or {}
-			if os.is_dir(assets_dir) {
-				write_paths << assets_dir
+			if os.is_dir(assets_dir) && assets_dir !in append_create_paths {
 				append_create_paths << assets_dir
 			}
 		}
@@ -607,13 +606,14 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 			read_paths << r
 		}
 		for w in extra_writes {
-			write_paths << w
 			if w !in owned_write_paths {
 				owned_write_paths << w
 			}
 		}
 		for a in extra_appends {
-			append_create_paths << a
+			if a !in append_create_paths {
+				append_create_paths << a
+			}
 		}
 
 		// Script may live in work_dir (from staged input) or in app_dir_path
@@ -639,7 +639,7 @@ pub fn prepare_tool_run(run ToolRun, allow_system bool) !PreparedToolRun {
 			}
 		}
 		mut deno_writes := [work_dir]
-		for w in write_paths {
+		for w in owned_write_paths {
 			if w !in deno_writes {
 				deno_writes << w
 			}

@@ -631,17 +631,21 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('opener.open_path', fn (msg ipc.Message) !string {
-		trimmed := msg.payload.trim_space()
-		mut target := trimmed
-		mut open_with := ''
-		if trimmed.starts_with('{') {
-			m := decode_json_map(trimmed)!
-			target = get_req_str(m, 'path')!
-			open_with = get_str_opt(m, 'open_with', 'openWith') or { '' }
-		}
-		dez_open_allowed_path(target, open_with)!
-		return json_quote(target)
+		return handle_opener_open_path(msg.payload)
 	})
+}
+
+pub fn handle_opener_open_path(payload string) !string {
+	trimmed := payload.trim_space()
+	mut target := trimmed
+	mut open_with := ''
+	if trimmed.starts_with('{') {
+		m := decode_json_map(trimmed)!
+		target = get_req_str(m, 'path')!
+		open_with = get_str_opt(m, 'open_with', 'openWith') or { '' }
+	}
+	dez_open_allowed_path(target, open_with)!
+	return json_quote(target)
 }
 
 fn is_single_allowed_child_dir(base string, parent_segs []string, norm string) bool {
@@ -695,31 +699,26 @@ pub fn check_allowed_open_path(raw string) !string {
 	return norm
 }
 
-fn dez_open_allowed_path(raw string, open_with string) ! {
+pub fn dez_open_allowed_path(raw string, open_with string) ! {
+	if open_with.trim_space().len > 0 {
+		return error('Custom open_with executable is not allowed.')
+	}
 	target := check_allowed_open_path(raw)!
 	$if windows {
-		exe := if open_with.len > 0 { open_with } else { 'explorer.exe' }
-		mut proc := os.new_process(os.find_abs_path_of_executable(exe) or { exe })
+		mut proc := os.new_process(os.find_abs_path_of_executable('explorer.exe') or { 'explorer.exe' })
 		proc.set_args([target])
 		proc.run()
 		proc.wait()
 	} $else $if macos {
-		mut args := []string{}
-		if open_with.len > 0 {
-			args << '-a'
-			args << open_with
-		}
-		args << target
 		mut proc := os.new_process('/usr/bin/open')
-		proc.set_args(args)
+		proc.set_args([target])
 		proc.run()
 		proc.wait()
 		if proc.code != 0 {
 			return error('Failed to open path ${target}: exit ${proc.code}')
 		}
 	} $else {
-		exe := if open_with.len > 0 { open_with } else { 'xdg-open' }
-		resolved := os.find_abs_path_of_executable(exe) or { exe }
+		resolved := os.find_abs_path_of_executable('xdg-open') or { 'xdg-open' }
 		mut proc := os.new_process(resolved)
 		proc.set_args([target])
 		proc.run()
