@@ -3,12 +3,12 @@ module main
 $if windows {
 	#include <windows.h>
 
-	fn C.GetFileAttributesExW(lpFileName &u16, fInfoLevelId int, lpFileInformation voidptr) int
+	fn C.GetFileAttributesExW(lpFileName &u16, fInfoLevelId int, lpFileInformation voidptr) bool
 	fn C.CreateFileW(lpFileName &u16, dwDesiredAccess u32, dwShareMode u32, lpSecurityAttributes voidptr, dwCreationDisposition u32, dwFlagsAndAttributes u32, hTemplateFile voidptr) voidptr
-	fn C.GetFileInformationByHandle(hFile voidptr, lpFileInformation voidptr) int
-	fn C.CloseHandle(hObject voidptr) int
+	fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
+	fn C.CloseHandle(hObject voidptr) bool
 	fn C.GetLastError() u32
-	fn C.MoveFileExW(lpExistingFileName &u16, lpNewFileName &u16, dwFlags u32) int
+	fn C.MoveFileExW(lpExistingFileName &u16, lpNewFileName &u16, dwFlags u32) bool
 } $else {
 	#include <errno.h>
 	#include <fcntl.h>
@@ -94,7 +94,7 @@ fn win32_lstat(path string) !PosixStat {
 		}
 		mut fad := Win32FileAttributeData{}
 		ok := C.GetFileAttributesExW(wpath, win32_get_file_ex_info_standard, voidptr(&fad))
-		if ok == 0 {
+		if !ok {
 			code := C.GetLastError()
 			if win32_is_missing_error(code) {
 				return PosixStat{
@@ -175,7 +175,7 @@ fn win32_replace_file(src string, dst string) ! {
 			unsafe { free(wdst) }
 		}
 		flags := win32_movefile_replace_existing | win32_movefile_copy_allowed | win32_movefile_write_through
-		if C.MoveFileExW(wsrc, wdst, flags) == 0 {
+		if !C.MoveFileExW(wsrc, wdst, flags) {
 			code := C.GetLastError()
 			return error('Failed to move file (win32 error ${code})')
 		}
