@@ -31,6 +31,26 @@ fn cleanup_test_tools_env(tmp string) {
 
 fn create_fake_tool(res_dir string, name string, script string) !string {
 	p := os.join_path(res_dir, 'binaries', name)
+	$if macos {
+		// macOS Seatbelt allows executing the target binary itself, not a #!/bin/sh interpreter
+		// that resolves to /bin/bash, so compile a tiny native Mach-O binary for test execution.
+		c_src := if script.contains('sleep 30') {
+			'#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n'
+		} else if script.contains('out-line') {
+			'#include <stdio.h>\nint main(void) { printf("out-line\\n"); fprintf(stderr, "err-line\\n"); return 0; }\n'
+		} else {
+			'int main(void) { return 0; }\n'
+		}
+		c_path := '${p}.c'
+		os.write_file(c_path, c_src)!
+		defer { os.rm(c_path) or {} }
+		res := os.execute('cc -O0 "${c_path}" -o "${p}"')
+		if res.exit_code != 0 {
+			return error('failed to compile macOS test tool: ${res.output}')
+		}
+		os.chmod(p, 0o755)!
+		return p
+	}
 	os.write_file(p, script)!
 	os.chmod(p, 0o755)!
 	return p
