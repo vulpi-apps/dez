@@ -133,8 +133,7 @@ fn win32_stat(path string) !PosixStat {
 		}
 		handle := C.CreateFileW(wpath, u32(0), win32_file_share_all, unsafe { nil }, win32_open_existing,
 			win32_file_flag_backup_semantics, unsafe { nil })
-		invalid_handle := unsafe { voidptr(isize(-1)) }
-		if handle == invalid_handle || handle == unsafe { nil } {
+		if handle == C.INVALID_HANDLE_VALUE || handle == unsafe { nil } {
 			code := C.GetLastError()
 			if win32_is_missing_error(code) {
 				return PosixStat{
