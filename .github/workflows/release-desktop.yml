@@ -362,6 +362,15 @@ jobs:
             chmod 0755 "$dst"
           done
 
+      - name: Compile macOS asset catalog icon (Assets.car)
+        run: |
+          set -euo pipefail
+          xcode26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$xcode26" ]; then
+            sudo xcode-select -s "$xcode26"
+          fi
+          node scripts/build-macos-icon.js
+
       - name: Build release binary via Vulpi CLI
         run: npx vulpi build --profile release
 
