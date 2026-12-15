@@ -55,5 +55,19 @@
     "src-vulpi/binaries/LICENSES.txt": "ffmpeg/LICENSES.txt",
     "src-vulpi/binaries/deno/NOTICE.md": "deno/NOTICE.md",
     "src-vulpi/binaries/deno/LICENSES.txt": "deno/LICENSES.txt"
+  },
+  "mobile": {
+    "bundle_id": "com.taoeffect.dez",
+    "orientation": "unspecified",
+    "android": {
+      "min_sdk": 24,
+      "target_sdk": 34,
+      "application_id": "com.taoeffect.dez",
+      "abis": ["arm64-v8a"]
+    },
+    "ios": {
+      "deployment_target": "15.0",
+      "bundle_id": "com.taoeffect.dez"
+    }
   }
 }

@@ -5,8 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:android": "vulpi dev --target android",
+    "dev:ios": "vulpi dev --target ios-sim",
     "build": "vue-tsc --noEmit && vite build",
     "build:app": "node scripts/fetch-programs.js && vulpi build --profile release",
+    "build:android": "npm run build && vulpi build --target android --profile release",
+    "build:ios": "npm run build && vulpi build --target ios --profile release",
+    "build:ios-sim": "npm run build && vulpi build --target ios-sim --profile release",
     "build:linux:appimage": "node scripts/fetch-programs.js && node scripts/build-linux-appimage.js",
     "build:macos:dmg": "node scripts/fetch-programs.js --target aarch64-apple-darwin && node scripts/build-macos-icon.js && vulpi build --profile release && vulpi bundle --format app && node scripts/build-macos-dmg.js",
     "build:macos:app": "node scripts/fetch-programs.js --target aarch64-apple-darwin && node scripts/build-macos-icon.js && vulpi build --profile release && vulpi bundle --format app",
