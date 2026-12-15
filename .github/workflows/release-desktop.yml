@@ -286,7 +286,7 @@ jobs:
 
   build-macos:
     name: Build & Verify macOS Apple Silicon (.app + .dmg)
-    runs-on: macos-15
+    runs-on: macos-26
     needs:
       - version-check
       - e2e
