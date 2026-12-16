@@ -64,6 +64,20 @@ npm run vulpi -- dev # Launch desktop app in dev mode
 npm run build:app    # Build release binary via `vulpi build --profile release`
 ```
 
+## Mobile (Android & iOS, Vulpi `0.17.0+`)
+
+`vulpi.config.json` includes a `mobile` configuration block (`com.taoeffect.dez`). With Vulpi `0.17.0+` and the Android SDK/NDK (or Xcode on macOS), you can run QR-based LAN dev builds or package mobile artifacts:
+
+```bash
+npm run dev:android    # Build debug APK, push via adb if attached, and print LAN QR install URL
+npm run dev:ios        # Build iOS Simulator .app, launch Simulator, and print LAN QR install URL
+npm run build:android  # Build release Android APK (target/mobile/android/)
+npm run build:ios-sim  # Build iOS Simulator .app (target/mobile/ios-sim/)
+npm run build:ios      # Build iOS .ipa package (target/mobile/ios/)
+```
+
+You can also invoke the CLI directly (e.g. `npx vulpi dev --target ios` or `npx vulpi dev --target android --port 8787`). Note that desktop bundled sidecars (`dez-ffmpeg`, `dez-ffprobe`, `dez-deno`) remain desktop-only.
+
 # Tech Stack
 
 - [Vulpi](https://github.com/vulpi-apps/vulpi) (V desktop backend, migrated from upstream [`taoeffect/dez`](https://github.com/taoeffect/dez))
