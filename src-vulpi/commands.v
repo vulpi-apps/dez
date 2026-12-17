@@ -421,7 +421,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		if get_bool_opt(m, false, 'asBinaryUri', 'as_binary_uri') {
 			mut store := bp.binary_store()
 			id := next_ipc_bin_id()
-			uri := store.put(ipc.BinaryPayload{
+			uri := store.put_one_shot(ipc.BinaryPayload{
 				id:        id
 				mime_type: webview.mime_type_for_path(path)
 				data:      data
