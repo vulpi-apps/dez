@@ -43,10 +43,12 @@ function positionOf (geometry: WindowGeometry | null): Point | null {
 }
 
 function toMonitorArea (monitor: MonitorInfo): MonitorArea {
+  const wa = monitor.workArea?.width ? monitor.workArea : monitor.work_area
+  const hasWorkArea = wa !== undefined && wa.width > 0 && wa.height > 0
   return {
     workArea: {
-      position: { x: monitor.x, y: monitor.y },
-      size: { width: monitor.width, height: monitor.height },
+      position: { x: hasWorkArea ? wa.x : monitor.x, y: hasWorkArea ? wa.y : monitor.y },
+      size: { width: hasWorkArea ? wa.width : monitor.width, height: hasWorkArea ? wa.height : monitor.height },
     },
     scaleFactor: monitor.scale_factor || 1,
   }

@@ -176,6 +176,7 @@ export default sbp('sbp/selectors/register', {
         kind: 'submenu',
         id: 'help-menu',
         label: 'Help',
+        role: 'help_menu',
         children: [
           createMenuItemHandle({ text: 'Dez Help', action: () => sbp('dez.model/settings/helpOpen') }).item,
           createMenuItemHandle({ text: 'Keyboard Shortcuts', action: () => sbp('dez.model/settings/open', 'shortcuts') }).item,
@@ -194,6 +195,7 @@ export default sbp('sbp/selectors/register', {
         kind: 'submenu',
         id: 'window-menu',
         label: 'Window',
+        role: 'window_menu',
         children: [
           ...(isMacPlatform
             ? [
