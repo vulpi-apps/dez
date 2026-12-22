@@ -113,4 +113,48 @@ describe('dez.native IPC commands and typed decoders', () => {
     expect(await sbp('dez.native/gdkBackend')).toBeNull()
     expect(await sbp('dez.native/getConfiguredProviderIds')).toStrictEqual(['openai', 'venice'])
   })
+
+  it('unwraps JSON-quoted string literals and null from commands.v wire replies', async () => {
+    const jsonText = '{"checkForUpdates":false}'
+    const fetchedBytes = new Uint8Array([137, 80, 78, 71])
+    const fetchSpy = vi.fn(async () => new Response(fetchedBytes, { status: 200 }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    try {
+      mocks.invokeHandler = (command) => {
+        if (command === 'resource_path') return JSON.stringify('/app/resources/fonts/NotoSans-Regular.ttf')
+        if (command === 'home_dir') return JSON.stringify('/home/ann')
+        if (command === 'get_app_dir') return JSON.stringify('/home/ann/.config/dez')
+        if (command === 'canonical_path') return JSON.stringify('/home/ann/real/pic.png')
+        if (command === 'load_app_file') return JSON.stringify(jsonText)
+        if (command === 'get_provider_secret') return 'null'
+        if (command === 'gdk_backend') return 'null'
+        if (command === 'load_app_file_bytes') return JSON.stringify('vulpi://ipc-bin/123')
+        return null
+      }
+
+      expect(await sbp('dez.native/resourcePath', 'fonts/NotoSans-Regular.ttf')).toBe('/app/resources/fonts/NotoSans-Regular.ttf')
+      expect(await sbp('dez.native/homeDir')).toBe('/home/ann')
+      expect(await sbp('dez.native/getAppDir')).toBe('/home/ann/.config/dez')
+      expect(await sbp('dez.native/canonicalPath', '/home/ann/pic.png')).toBe('/home/ann/real/pic.png')
+      expect(await sbp('dez.native/loadAppFile', 'app_state.json')).toBe(jsonText)
+      expect(await sbp('dez.native/getProviderSecret', 'openai')).toBeNull()
+      expect(await sbp('dez.native/gdkBackend')).toBeNull()
+
+      const bytes = await sbp('dez.native/loadAppFileBytes', 'assets/images/pic.png') as Uint8Array
+      expect(Array.from(bytes)).toStrictEqual(Array.from(fetchedBytes))
+      expect(fetchSpy).toHaveBeenCalledWith('vulpi://ipc-bin/123', undefined)
+
+      // Empty file ('""') and missing/null ('null') decode to ''.
+      mocks.invokeHandler = (command) => (command === 'load_app_file' ? '""' : null)
+      expect(await sbp('dez.native/loadAppFile', 'missing.json')).toBe('')
+      mocks.invokeHandler = (command) => (command === 'load_app_file' ? 'null' : null)
+      expect(await sbp('dez.native/loadAppFile', 'null.json')).toBe('')
+      // JSON-quoted literal "null" secret remains string "null", not null.
+      mocks.invokeHandler = (command) => (command === 'get_provider_secret' ? '"null"' : null)
+      expect(await sbp('dez.native/getProviderSecret', 'openai')).toBe('null')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

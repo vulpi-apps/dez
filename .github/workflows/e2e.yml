@@ -63,10 +63,10 @@ jobs:
           mkdir -p ~/.vmodules
           git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
 
-      - name: Run Vulpi check, shipped manifest check, and Vitest suite
+      - name: Run Vulpi permissions check, shipped manifest check, and Vitest suite
         run: |
           node scripts/check-shipped-files.js
-          VJOBS=1 node scripts/vulpi.js check . --skip-fetch
+          VJOBS=1 node scripts/vulpi.js permissions validate . --skip-fetch
           npm test -- --testTimeout=30000
 
   e2e:

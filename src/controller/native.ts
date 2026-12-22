@@ -51,14 +51,26 @@ function decodeJsonArray<T> (raw: unknown, command: string): T[] {
   return val as T[]
 }
 
+function unwrapJsonString (raw: string): string {
+  if (raw.trimStart().startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed === 'string') return parsed
+    } catch {
+      // Plain unquoted string that happens to start with `"`.
+    }
+  }
+  return raw
+}
+
 function decodeString (raw: unknown, command: string): string {
-  if (typeof raw === 'string') return raw
+  if (typeof raw === 'string') return unwrapJsonString(raw)
   throw new Error(`Unexpected response from ${command}: expected string`)
 }
 
 function decodeNullableString (raw: unknown, command: string): string | null {
-  if (raw === null) return null
-  if (typeof raw === 'string') return raw
+  if (raw === null || raw === 'null') return null
+  if (typeof raw === 'string') return unwrapJsonString(raw)
   throw new Error(`Unexpected response from ${command}: expected string or null`)
 }
 
@@ -131,13 +143,21 @@ async function bytesFromInvokeResult (raw: unknown): Promise<Uint8Array> {
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
   if (Array.isArray(raw)) return new Uint8Array(raw)
   if (typeof raw === 'string') {
-    if (raw.startsWith('vulpi://ipc-bin/')) {
-      const resp = await fetch(raw)
+    const unwrapped = unwrapJsonString(raw).trim()
+    if (unwrapped.startsWith('vulpi://ipc-bin/') || /^https?:\/\/vulpi\.localhost\/ipc-bin\//i.test(unwrapped)) {
+      const bridge = typeof window !== 'undefined' ? Reflect.get(window, '__vulpi__') : undefined
+      const frameToken = typeof window !== 'undefined'
+        ? (Reflect.get(window, '__vulpi_frame_token__') ?? (bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'frameToken') : undefined))
+        : undefined
+      const resp = await fetch(
+        unwrapped,
+        typeof frameToken === 'string' && frameToken.length > 0 ? { headers: { 'X-Vulpi-Frame-Token': frameToken } } : undefined,
+      )
       if (!resp.ok) throw new Error(`Failed to fetch binary payload (HTTP ${resp.status})`)
       return new Uint8Array(await resp.arrayBuffer())
     }
-    if (raw.trimStart().startsWith('[')) {
-      return new Uint8Array(decodeJsonArray<number>(raw, 'load_app_file_bytes'))
+    if (unwrapped.startsWith('[')) {
+      return new Uint8Array(decodeJsonArray<number>(unwrapped, 'load_app_file_bytes'))
     }
   }
   throw new Error('Unexpected binary response from load_app_file_bytes')
@@ -282,11 +302,12 @@ export default sbp('sbp/selectors/register', {
     const raw = await invoke<unknown>('load_conversation_file', { id })
     if (raw === null || raw === 'null') return ''
     if (typeof raw === 'string') {
-      if (raw.trimStart().startsWith('{')) {
+      const trimmed = raw.trimStart()
+      if (trimmed.startsWith('{')) {
         const obj = decodeJsonObject<{ content?: unknown }>(raw, 'load_conversation_file')
         return typeof obj.content === 'string' ? obj.content : ''
       }
-      return raw
+      return unwrapJsonString(raw)
     }
     if (typeof raw === 'object' && !Array.isArray(raw)) {
       const content = (raw as { content?: unknown }).content
@@ -313,7 +334,7 @@ export default sbp('sbp/selectors/register', {
   // A missing file reads as ''.
   async 'dez.native/loadAppFile' (path: string): Promise<string> {
     try {
-      return decodeString(await invoke<unknown>('load_app_file', { root: 'app', path }), 'load_app_file')
+      return decodeNullableString(await invoke<unknown>('load_app_file', { root: 'app', path }), 'load_app_file') ?? ''
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       if (msg.includes('File not found') || msg.includes('ENOENT')) return ''
