@@ -33,7 +33,7 @@ VJOBS=1 node scripts/vulpi.js check .
 v -cc gcc test src-vulpi
 ```
 
-- `scripts/vulpi.js` checks pinned Vulpi `v0.22.0` (`scripts/vulpi-pin.json`) and runs `scripts/fetch-programs.js` before `build`, `dev`, or `bundle`. A bare `v` compile runs neither.
+- `scripts/vulpi.js` checks pinned Vulpi `v0.22.1` (`scripts/vulpi-pin.json`) and runs `scripts/fetch-programs.js` before `build`, `dev`, or `bundle`. A bare `v` compile runs neither.
 - `build:linux:appimage` runs `scripts/build-linux-appimage.js`; the AppImage bundles the build host's GStreamer plugins.
 - macOS builds need Xcode 26+: `build:macos:*` first compile the app icon (`scripts/build-macos-icon.js`), build/bundle via `scripts/vulpi.js`, and finalize inside-out codesigning via `scripts/build-macos-app.js`; a bare `vulpi bundle` on macOS fails without `Assets.car`.
 - `build:macos:dmg` builds the app, then `scripts/build-macos-dmg.js` makes the DMG with dmgbuild from `src-vulpi/dmg/`. It needs `python3` 3.11+; `scripts/dmgbuild-requirements.txt` pins the Python wheels by hash, with the 14-day rule of `.npmrc`.

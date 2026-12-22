@@ -1,6 +1,6 @@
-# Dez Migration Parity Matrix (v0.70.0 / Vulpi v0.22.0)
+# Dez Migration Parity Matrix (v0.70.0 / Vulpi v0.22.1)
 
-This document tracks feature-by-feature parity between the upstream Dez `v0.70.0` desktop architecture and the Vulpi `v0.22.0` backend (`src-vulpi/`) + TypeScript controller layer (`src/controller/`).
+This document tracks feature-by-feature parity between the upstream Dez `v0.70.0` desktop architecture and the Vulpi `v0.22.1` backend (`src-vulpi/`) + TypeScript controller layer (`src/controller/`).
 
 ## Status Taxonomy
 
@@ -15,7 +15,7 @@ This document tracks feature-by-feature parity between the upstream Dez `v0.70.0
 
 ## Parity Matrix
 
-| Feature Area | Baseline Requirement | Vulpi `v0.22.0` Implementation | Status | Evidence & Notes |
+| Feature Area | Baseline Requirement | Vulpi `v0.22.1` Implementation | Status | Evidence & Notes |
 | --- | --- | --- | --- | --- |
 | **App Identity & Bundle ID** | `com.taoeffect.dez`, `Dez`, `v0.70.0` | `vulpi.config.json`, `vulpi.capabilities.json`, `v.mod`, `src-vulpi/commands.v` (`0.70.0`), `scripts/verify-packaged-artifacts.mjs` | **Verified functional parity** | Consistent `com.taoeffect.dez` and `0.70.0` across all configs, runtime, and artifact verifiers. |
 | **Window & Webview Hardening** | `900x700`, `min 600x400`, `visible: false`, Linux-only DnD, no prod `http://localhost:1420`, WebRTC & preconnect disabled | `vulpi.config.json`, `src-vulpi/main.v` (`build_dez_backend`, `dez_navigation_filter`), `src-vulpi/app_frames.v` (`allows_navigation_with_dev`) | **Verified functional parity** | `dev_origins` isolates `http://localhost:1420` to non-prod dev; production CSP locks `frame-src dezapp:` and `bridge_main_frame_only` blocks `__vulpi__` bridge access in child frames. |
@@ -33,5 +33,5 @@ This document tracks feature-by-feature parity between the upstream Dez `v0.70.0
 | **Manifest Integrity Verification** | Reject missing/tampered shipped assets and unresolved Git LFS pointers | `src-vulpi/manifest_check.v`, `scripts/check-shipped-files.js` | **Verified functional parity** | Both V tests and Node script checks enforce exact sizes and SHA-256 checksums (`manifest_check_test.v` skips or expects LFS binaries pulled). |
 | **macOS Inside-Out Signing & DMG** | Hardened runtime, `DenoEntitlements.plist` ONLY on `dez-deno`, `Assets.car`, `dmgbuild` | `scripts/build-macos-app.js`, `scripts/build-macos-dmg.js`, `src-vulpi/DenoEntitlements.plist`, `src-vulpi/Info.plist` | **Implemented but unverified** | Inside-out signing excludes `--deep` and scopes `disable-library-validation` strictly to `dez-deno`; pending execution on `macos-26` CI runner. |
 | **Linux AppImage & `.deb` Packaging** | Bundled GStreamer/GTK libs (`ubuntu-22.04` x86_64 + `ubuntu-24.04-arm`), verified outside repo | `scripts/build-linux-appimage.js`, `scripts/verify-packaged-artifacts.mjs`, `.github/workflows/release-desktop.yml` | **Implemented but unverified** | Release packaging scripts and pinned `appimagetool` `1.9.1` SHA-256 checks configured; full AppImage/`.deb` build pending release workflow run. |
-| **Windows Build & Verification** | Cross-platform Win32 FFI, `npm test`, `v -cc gcc test src-vulpi`, portable zip bundle | `src-vulpi/posix_ffi.v`, `.github/workflows/build.yml`, `.github/workflows/release-desktop.yml` | **Implemented but unverified** | Cross-platform `$if windows` guards implemented; pending `windows-2022` CI execution. |
+| **Windows Build & Verification** | Cross-platform Win32 FFI, `npm test`, `v -cc gcc test src-vulpi`, portable zip bundle | `src-vulpi/posix_ffi.v`, `.github/workflows/build.yml`, `.github/workflows/release-desktop.yml` | **Verified functional parity** | Cross-platform `$if windows` guards implemented and passing `Build & Test (windows-2022)` (`vulpi build --profile release`, `v -cc gcc test src-vulpi`) on GitHub Actions CI; release portable zip pending `release-desktop.yml`. |
 | **Windows Bundled Media Sidecars (`ffmpeg`/`deno`)** | `scripts/bundled-programs.js` (Linux + macOS arm64 only) | `scripts/bundled-programs.js`, `src-vulpi/binaries/manifest.json` | **Unsupported platform** | Inherited upstream sidecar distribution scope: Linux (`x86_64`, `aarch64`) and macOS (`aarch64`). |
