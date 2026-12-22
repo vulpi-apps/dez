@@ -42,6 +42,8 @@ export interface RequestOptions {
   // (`messageImageLimitOf`). A part over it does not go either. Absent:
   // no limit.
   messageImageLimit?: number
+  // The app folder used to verify stored image paths in agent text.
+  appDir?: string | null
 }
 
 /** The image rules of a request to `model` (its entry of the model cache,
@@ -138,7 +140,7 @@ export function sectionsToStreamMessages(sections: readonly Section[], requestMo
   // conversation after it grows.
   const imagesById = new Map<string, string>()
   const addImageIds = (parts: readonly LinkedRulePart[]) => {
-    for (const { id, path } of partsImageReferences(parts)) {
+    for (const { id, path } of partsImageReferences(parts, options.appDir)) {
       if (id !== null) imagesById.set(id, path)
     }
   }
@@ -156,7 +158,7 @@ export function sectionsToStreamMessages(sections: readonly Section[], requestMo
   // with every image that it holds or names, also one that an earlier
   // message of the chat request carries, and with no limit.
   const takeNewest = (messageText: string, rule: LinkedPathRule) => {
-    const parts = userMessageContent(messageText, imagesById, newRequestImages(), rule)
+    const parts = userMessageContent(messageText, imagesById, newRequestImages(), rule, options.appDir)
     // The count is of the image parts that the message has for a model
     // that reads images, so the toast and the request always agree.
     if (parts !== null && !options.sendImages) imagesLeftOut = parts.filter((part) => part.type === 'image').length
@@ -170,28 +172,28 @@ export function sectionsToStreamMessages(sections: readonly Section[], requestMo
       // The first part is the block; the reply after it is newer than the
       // messages of the notes, so its images get their ids only after them.
       addImageIds(ruleParts.slice(0, 1))
-      addCompactionNotes(compaction, block, imagesById, images, options.sendImages)
+      addCompactionNotes(compaction, block, imagesById, images, options.sendImages, options.appDir)
       // With no user section, the newest message of the user is the last
       // message part of the notes.
       const newestPart = newestUser < 0 ? notesMessages(block.notes).at(-1) : undefined
       if (newestPart !== undefined) takeNewest(newestPart.text, blockLinkedRule(block))
       addImageIds(ruleParts.slice(1))
-      messages.push(...agentSectionMessages(section, requestModel, options.sendTools, options.sendImages ? images : null, sectionTextParts(section, index).text))
+      messages.push(...agentSectionMessages(section, requestModel, options.sendTools, options.sendImages ? images : null, sectionTextParts(section, index).text, options.appDir))
       return
     }
     addImageIds(ruleParts)
     if (section.role === 'agent') {
-      messages.push(...agentSectionMessages(section, requestModel, options.sendTools, options.sendImages ? images : null))
+      messages.push(...agentSectionMessages(section, requestModel, options.sendTools, options.sendImages ? images : null, undefined, options.appDir))
       return
     }
     if (compaction !== null && index < compactionEnd) {
       // The section of the carried assets of the user (an old layout) is
       // no message of the user, and its first line tells what it is.
       compaction.pendingText += isCarriedUserAssets(text) ? '\n\n' : `\n\n${COMPACTION_USER_MESSAGE_LABEL}\n`
-      addUserText(compaction, text, imagesById, images, true)
+      addUserText(compaction, text, imagesById, images, true, 'user', options.appDir)
     } else {
       startMessage(images)
-      messages.push({ role: 'user', content: (options.sendImages ? userMessageContent(text, imagesById, images) : null) ?? withoutStoredFilePaths(userTextForRequest(text)) })
+      messages.push({ role: 'user', content: (options.sendImages ? userMessageContent(text, imagesById, images, 'user', options.appDir) : null) ?? withoutStoredFilePaths(userTextForRequest(text)) })
     }
     if (index === newestUser) takeNewest(text, 'user')
   })
@@ -319,21 +321,21 @@ function partListText(list: PartList): string {
 //
 // A reference that is over the limit of `images` goes as its text only,
 // and a picture that is over it does not go, with its label.
-function addCompactionNotes(list: PartList, block: CompactionBlock, imagesById: ReadonlyMap<string, string>, images: RequestImages, sendPictures: boolean): void {
+function addCompactionNotes(list: PartList, block: CompactionBlock, imagesById: ReadonlyMap<string, string>, images: RequestImages, sendPictures: boolean, appDir?: string | null): void {
   const rule = blockLinkedRule(block)
   const notes = block.notes.trim()
   list.pendingText += notes === '' ? COMPACTION_MESSAGE_INTRO : `${COMPACTION_MESSAGE_INTRO}\n\n`
   let end = 0
   for (const part of notesMessageParts(notes)) {
-    addNotesText(list, notes.slice(end, part.partFrom), rule, images)
+    addNotesText(list, notes.slice(end, part.partFrom), rule, images, appDir)
     const fence = messageFence(part.text)
     list.pendingText += `${fence}\n`
-    if (part.role === 'user') addUserText(list, part.text, imagesById, images, true, rule)
+    if (part.role === 'user') addUserText(list, part.text, imagesById, images, true, rule, appDir)
     else list.pendingText += withoutStoredFilePaths(part.text)
     list.pendingText += `\n${fence}`
     end = part.partTo
   }
-  addNotesText(list, notes.slice(end), rule, images)
+  addNotesText(list, notes.slice(end), rule, images, appDir)
   if (!sendPictures) return
   // A label is text of the tag, which the user can edit, so it gets the
   // path scrub as every request text does.
@@ -348,8 +350,8 @@ function addCompactionNotes(list: PartList, block: CompactionBlock, imagesById: 
 // linked paths that count by `rule` (see `addCompactionNotes`). Code is
 // model text as a gap is, with no image. An app tag is a line of Dez, in
 // the text of its writer.
-function addNotesText(list: PartList, notes: string, rule: LinkedPathRule, images: RequestImages): void {
-  for (const piece of assetTextPieces(notes, rule)) {
+function addNotesText(list: PartList, notes: string, rule: LinkedPathRule, images: RequestImages, appDir?: string | null): void {
+  for (const piece of assetTextPieces(notes, rule, appDir)) {
     if (piece.kind === 'media' || piece.kind === 'codeTag') {
       list.pendingText += withoutStoredFilePaths(mediaTagRequestText(piece.tag))
       continue
@@ -407,12 +409,13 @@ export function mediaRequestInput(
   newestUserMessage: string | MessagePart[],
   sections: Section[],
   rules: ClipInputRules = {},
+  appDir: string | null = null,
 ): MediaRequestInput {
   const parts: MessagePart[] = typeof newestUserMessage === 'string' ? [{ type: 'text', text: newestUserMessage }] : newestUserMessage
   const rule = newestUserText(sections)?.rule ?? 'user'
-  const input = preparedMediaRequest(kind, { parts, clips: messageClips(sections), pathsById: conversationAssets(sections).images, rule }, rules)
+  const input = preparedMediaRequest(kind, { parts, clips: messageClips(sections, appDir), pathsById: conversationAssets(sections, appDir).images, rule }, rules)
   if (input.images.length + input.imagesLeftOut > 0 || input.clips.some((clip) => clip.kind === 'video') || minInputImages(kind, rules.images) !== 1) return input
-  const newest = sections.map((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index)).at(-1)).findLast((reference) => reference !== undefined)
+  const newest = sections.map((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index), appDir).at(-1)).findLast((reference) => reference !== undefined)
   return { ...input, images: newest ? [newest.path] : [] }
 }
 
@@ -440,17 +443,17 @@ function newestUserText(sections: readonly Section[]): { text: string, rule: Lin
  *  image: its tag and its mentions add no clip. A mention of no image and
  *  no clip is plain text. The text keeps each mention as the user typed
  *  it. */
-export function messageClips(sections: readonly Section[]): ClipAttachment[] {
+export function messageClips(sections: readonly Section[], appDir: string | null): ClipAttachment[] {
   const message = newestUserText(sections)
   if (message === null) return []
-  const clipsById = conversationAssets(sections.slice(0, message.section + 1)).clips
+  const clipsById = conversationAssets(sections.slice(0, message.section + 1), appDir).clips
 
   const clips = new Map<string, ClipAttachment>()
   const add = (id: string) => {
     const clip = clipsById.get(id)
     if (clip && !clips.has(id)) clips.set(id, clip)
   }
-  for (const piece of messageTextPieces(message.text, message.rule)) {
+  for (const piece of messageTextPieces(message.text, message.rule, appDir)) {
     if (piece.kind === 'media') add(piece.tag.id)
     else if (piece.kind === 'gap') for (const { id } of piece.mentions) add(id)
   }
@@ -460,8 +463,8 @@ export function messageClips(sections: readonly Section[]): ClipAttachment[] {
 /** The ids that the `@id` mentions of `text`, the text of a user message,
  *  name, as a request reads them (`messageTextPieces`): no `@` in an image
  *  reference, a media tag, Markdown code, or a stored file path. */
-export function messageMentionIds(text: string): Set<string> {
-  return new Set(messageTextPieces(text).flatMap((piece) => (piece.kind === 'gap' ? piece.mentions.map(({ id }) => id) : [])))
+export function messageMentionIds(text: string, appDir?: string | null): Set<string> {
+  return new Set(messageTextPieces(text, 'user', appDir).flatMap((piece) => (piece.kind === 'gap' ? piece.mentions.map(({ id }) => id) : [])))
 }
 
 /** The request messages of one agent section. A reply that called tools
@@ -498,15 +501,15 @@ export function messageMentionIds(text: string): Set<string> {
  *
  *  `text` is the text of the reply in the section: the whole text, or the
  *  text after the block of a compaction section (`sectionTextParts`). */
-export function agentSectionMessages(section: Section, requestModel: ModelRef, sendTools: boolean, images: RequestImages | null = null, text = sectionPlainText(section)): StreamMessage[] {
+export function agentSectionMessages(section: Section, requestModel: ModelRef, sendTools: boolean, images: RequestImages | null = null, text = sectionPlainText(section), appDir?: string | null): StreamMessage[] {
   const rounds = agentRounds(text)
   // The first group's blocks are always in the first round; a section that
   // ends at its first group has only that round.
-  if (!sendTools && rounds[0].blocks.length > 0) return [{ role: 'agent', content: textWithToolCalls(rounds) }]
+  if (!sendTools && rounds[0].blocks.length > 0) return [{ role: 'agent', content: textWithToolCalls(rounds, appDir) }]
 
   return rounds.flatMap((round, index): StreamMessage[] => {
-    const content = withoutStoredFilePaths(roundRequestText(rounds, index))
-    const thinking = roundThinking(section, requestModel, rounds, index)
+    const content = withoutStoredFilePaths(roundRequestText(rounds, index, appDir))
+    const thinking = roundThinking(section, requestModel, rounds, index, appDir)
     if (round.blocks.length === 0) return content.trim() === '' ? [] : [{ role: 'agent', content, ...thinking }]
     const messages: StreamMessage[] = [
       { role: 'agent', content, ...thinking, toolCalls: round.blocks.map(toolCall) },
@@ -559,11 +562,11 @@ function pictureParts(block: ToolBlock, images: RequestImages): MessagePart[] {
 // that the user moved there). The stored text never changes, and the
 // stored result of a block never changes, so a round is the same bytes in
 // every request.
-function roundRequestText(rounds: readonly AgentRound[], index: number): string {
+function roundRequestText(rounds: readonly AgentRound[], index: number, appDir?: string | null): string {
   const results = rounds[index - 1]?.blocks.map((block) => block.result) ?? []
   const made = new Set(results.flatMap(madeAssetIds))
   const shown = new Set(results.flatMap(shownAppNames))
-  return agentTextForRequest(made.size === 0 && shown.size === 0 ? rounds[index].text : withoutToolAssets(rounds[index].text, made, shown))
+  return agentTextForRequest(made.size === 0 && shown.size === 0 ? rounds[index].text : withoutToolAssets(rounds[index].text, made, shown, appDir))
 }
 
 // `text` without the image references and the media tags of the assets
@@ -571,9 +574,9 @@ function roundRequestText(rounds: readonly AgentRound[], index: number): string 
 // apps `apps`, which only Dez writes (`withoutAssetLines`). So a round
 // that wrote only calls gives a blank text, and a round's answer starts
 // with the model's own words.
-function withoutToolAssets(text: string, ids: ReadonlySet<string>, apps: ReadonlySet<string>): string {
+function withoutToolAssets(text: string, ids: ReadonlySet<string>, apps: ReadonlySet<string>, appDir?: string | null): string {
   return withoutAssetLines(text, [
-    ...findImageReferences(text, 'agent').filter(({ id, metadata }) => id !== null && ids.has(id) && metadata.some((item) => item.key === IMAGE_TOOL_KEY)),
+    ...findImageReferences(text, 'agent', { appDir }).filter(({ id, metadata }) => id !== null && ids.has(id) && metadata.some((item) => item.key === IMAGE_TOOL_KEY)),
     ...findMediaTags(text, 'agent').filter(({ id, other }) => ids.has(id) && other.some((attribute) => attribute.name === MEDIA_TOOL_ATTRIBUTE)),
     ...findAppTags(text, 'agent').filter(({ name }) => apps.has(name)),
   ])
@@ -660,11 +663,11 @@ function agentRounds(text: string): AgentRound[] {
 // `rounds` entry. A later round has the entry whose `afterToolCall` is the
 // first call of the group before it, and the text up to the next entry. A
 // round with no entry had no thinking.
-function roundThinking(section: Section, requestModel: ModelRef, rounds: AgentRound[], index: number): { thinking?: SectionThinking } {
+function roundThinking(section: Section, requestModel: ModelRef, rounds: AgentRound[], index: number, appDir?: string | null): { thinking?: SectionThinking } {
   const { thinking } = section
   if (!thinking || !sameModelRef(section.model, requestModel)) return {}
   const madeByModel = ({ metadata }: ImageReference) => metadata.every((item) => item.key !== IMAGE_TOOL_KEY)
-  if (findImageReferences(rounds[index].text, 'agent').some(madeByModel)) return {}
+  if (findImageReferences(rounds[index].text, 'agent', { appDir }).some(madeByModel)) return {}
 
   const entries = thinking.rounds ?? []
   const textUpTo = (entry: number) => entries[entry]?.from ?? thinking.text.length
@@ -709,13 +712,13 @@ function withCallTime(content: string, durationMs: number | undefined): string {
 // round (`roundRequestText`) with its joins, as the section has them, and
 // each block in place as plain text. The blocks of a group have one `\n`
 // between them (`agentRounds`).
-function textWithToolCalls(rounds: readonly AgentRound[]): string {
+function textWithToolCalls(rounds: readonly AgentRound[], appDir?: string | null): string {
   const parts = rounds.map((round, index) => {
     const blocks = round.blocks.map((block) => {
       const call = toolCall(block)
       return `[Tool call: ${call.name} ${JSON.stringify(call.arguments)}]\n${toolResult(block).content}\n[End of tool result]`
     })
-    return round.before + roundRequestText(rounds, index) + round.after + blocks.join('\n')
+    return round.before + roundRequestText(rounds, index, appDir) + round.after + blocks.join('\n')
   })
   return withoutStoredFilePaths(parts.join(''))
 }
@@ -729,9 +732,9 @@ function textWithToolCalls(rounds: readonly AgentRound[]): string {
 // bytes as before images existed (the prefix hashes of saved thinking
 // replays depend on it). A whitespace-only text after the last image is
 // left out: Anthropic refuses a text block with no visible text.
-function userMessageContent(text: string, imagesById: ReadonlyMap<string, string>, images: RequestImages, rule: LinkedPathRule = 'user'): MessagePart[] | null {
+function userMessageContent(text: string, imagesById: ReadonlyMap<string, string>, images: RequestImages, rule: LinkedPathRule = 'user', appDir?: string | null): MessagePart[] | null {
   const list = newPartList()
-  addUserText(list, text, imagesById, images, false, rule)
+  addUserText(list, text, imagesById, images, false, rule, appDir)
   return messageParts(list)
 }
 
@@ -763,8 +766,8 @@ function userMessageContent(text: string, imagesById: ReadonlyMap<string, string
 // An image that is over a limit of `images` adds no part (`takesPart`),
 // and it is not marked as sent: a later message that names it can still
 // give it its part.
-function addUserText(list: PartList, text: string, imagesById: ReadonlyMap<string, string>, images: RequestImages, keptAsText = false, rule: LinkedPathRule = 'user'): void {
-  const pieces = messageTextPieces(text, rule)
+function addUserText(list: PartList, text: string, imagesById: ReadonlyMap<string, string>, images: RequestImages, keptAsText = false, rule: LinkedPathRule = 'user', appDir?: string | null): void {
+  const pieces = messageTextPieces(text, rule, appDir)
   const sendsImage = (piece: Extract<MessageTextPiece, { kind: 'reference' }>) => !(keptAsText && piece.kept) && !images.sent.has(piece.path)
   // The images that the references of this text send, and the ones of
   // them that got a part. `images.sent` gets the second ones only after
@@ -831,8 +834,8 @@ type MessageTextPiece =
 // text outside the tags and code, and mentions after the path scrub: a
 // bare path can hold an `@`, and a cut there would send the start of the
 // path.
-function messageTextPieces(text: string, rule: LinkedPathRule = 'user'): MessageTextPiece[] {
-  return assetTextPieces(text, rule).map((piece): MessageTextPiece => {
+function messageTextPieces(text: string, rule: LinkedPathRule = 'user', appDir?: string | null): MessageTextPiece[] {
+  return assetTextPieces(text, rule, appDir).map((piece): MessageTextPiece => {
     if (piece.kind === 'media') return piece
     if (piece.kind === 'codeTag') return { kind: 'text', text: withoutStoredFilePaths(mediaTagRequestText(piece.tag)) }
     if (piece.kind === 'font' || piece.kind === 'codeFont') return { kind: 'text', text: withoutStoredFilePaths(fontTagRequestText(piece.tag)) }

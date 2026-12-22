@@ -299,7 +299,7 @@ describe('dez.controller/apps/readAsset', () => {
     const error = await failureOf(readAsset('zz'))
 
     expect(error).toBeInstanceOf(AppCallError)
-    expect((error as Error).message).toBe(unknownAssetText('zz', conversationAssets(CONVERSATION)))
+    expect((error as Error).message).toBe(unknownAssetText('zz', conversationAssets(CONVERSATION, APP_DIR)))
     expect((error as Error).message).toContain('the image @a')
     expect((error as Error).message).not.toContain('/home/u')
     expect(readImages).toStrictEqual([])

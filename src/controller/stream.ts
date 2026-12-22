@@ -904,12 +904,13 @@ const REPLY_ENDED: CompactionStep = { kind: 'ended' }
 // left out of a request, so a user section after it would join the
 // message before it. For a reply in the compaction section, that is the
 // compaction message of its block (`sectionsBeforeReply`).
-function messagesBefore(sections: Section[], sectionId: string, model: ModelRef, sendTools: boolean): Pick<RequestMessages, 'messages' | 'imagesOverLimit'> | null {
+function messagesBefore(sections: Section[], sectionId: string, model: ModelRef, sendTools: boolean, appDir: string | null): Pick<RequestMessages, 'messages' | 'imagesOverLimit'> | null {
   const index = sections.findIndex((section) => section.id === sectionId)
   if (index < 0) return null
   const { messages, imagesOverLimit } = sectionsToStreamMessages(sectionsBeforeReply(sections, index), model, {
     ...imageOptionsOf(modelInfoOf(model)),
     sendTools,
+    appDir,
   })
   return { messages, imagesOverLimit }
 }
@@ -930,14 +931,14 @@ function messagesBefore(sections: Section[], sectionId: string, model: ModelRef,
 //
 // Throws an `ExplainedError` when Dez cannot send a chat request to the
 // model of the newest reply: its provider is gone, or it is a media model.
-function earlierReplyWriter(sections: Section[], replySectionId: string, replyModel: ActiveModel): NotesWriter | null {
+function earlierReplyWriter(sections: Section[], replySectionId: string, replyModel: ActiveModel, appDir: string | null): NotesWriter | null {
   const ref = newestReplyModel(sections, replySectionId)
   if (ref === null || sameModelRef(ref, replyModel)) return null
   const provider = getProvider(ref.providerId)
   const info = modelInfoOf(ref)
   const model: ActiveModel = { ...ref, modelName: info.name ?? ref.modelId }
   const sendTools = sbp('dez.model/requestSendsTools', ref) as boolean
-  const messages = messagesBefore(sections, replySectionId, ref, sendTools)?.messages ?? null
+  const messages = messagesBefore(sections, replySectionId, ref, sendTools, appDir)?.messages ?? null
   if (!provider || effectiveRequest(info) !== 'chat' || messages === null) {
     throw new ExplainedError(
       `This conversation is too large for ${replyModel.modelName}. To go on with that model, Dez must first ask the model of the newest reply, ${model.modelName}, `
@@ -1081,11 +1082,12 @@ async function compactIfDue(args: StreamStartArgs, reply: ReplyRuntime, jobs: Ta
   const sections = (sbp('dez.model/tab', tabId) as Tab | null)?.sections ?? []
   if (reason === null || !sections.some((section) => section.id === sectionId)) return NO_COMPACTION
 
+  const appDir = await sbp('dez.native/getAppDir') as string
   let writer: NotesWriter = { model, messages, frame }
   let result: Compaction | null
   try {
     // Only a new reply can have a model that never read the conversation.
-    if (firstCheck && contextTokens > contextWindow) writer = earlierReplyWriter(sections, sectionId, model) ?? writer
+    if (firstCheck && contextTokens > contextWindow) writer = earlierReplyWriter(sections, sectionId, model, appDir) ?? writer
   } catch (error) {
     // No request went, so the text of the refusal is the whole message.
     return endUncompactedReply(tabId, reply, error, explainedError(error).message)
@@ -1107,7 +1109,7 @@ async function compactIfDue(args: StreamStartArgs, reply: ReplyRuntime, jobs: Ta
 
   const swapped = sbp('dez.model/tabs/compact', tabId, { sections: result.sections, replySectionId: sectionId, tokens: result.usage?.inputTokens ?? contextTokens, model }) as boolean
   const tab = swapped ? sbp('dez.model/tab', tabId) as Tab | null : null
-  const base = tab && messagesBefore(tab.sections, sectionId, model, args.sendTools)
+  const base = tab && messagesBefore(tab.sections, sectionId, model, args.sendTools, appDir)
   if (!base) {
     // The tab no longer holds the reply's section, so the tab stays as it
     // is. With no section, the reply cannot go on: it ends as a stop does.
@@ -1144,6 +1146,7 @@ async function runChatRounds(args: StreamStartArgs, reply: ReplyRuntime): Promis
   // Before the first compaction check: the notes of a compaction list the
   // jobs that a cut reply left, as their start blocks leave.
   const jobs = takeJobs(args.tabId, reply)
+  const appDir = await sbp('dez.native/getAppDir') as string
   // Read the provider's stored setting overrides and the system prompt
   // template at stream start (rather than threading them from submitTab) so
   // every caller — including future retries — picks up the user's current
@@ -1320,7 +1323,7 @@ async function runChatRounds(args: StreamStartArgs, reply: ReplyRuntime): Promis
     // text, and many providers refuse it. Every later request sends that
     // text at the start of the message of the next round, after these same
     // bytes.
-    const soFar = agentSectionMessages(replySoFar.section, args.model, true, replyPictureParts(base, args.model), replySoFar.text)
+    const soFar = agentSectionMessages(replySoFar.section, args.model, true, replyPictureParts(base, args.model), replySoFar.text, appDir)
     const lastTool = soFar.findLastIndex((message) => message.role === 'tool')
     const end = soFar[lastTool + 1]?.role === 'user' ? lastTool + 2 : lastTool + 1
     messages = [...base, ...soFar.slice(0, end)]
@@ -1332,9 +1335,9 @@ async function runChatRounds(args: StreamStartArgs, reply: ReplyRuntime): Promis
 // that the user chose, and the money gate, right before each paid request
 // goes: once before the uploads of the input images and clips, with no
 // price, and then before the request, with its quote.
-function mediaRoundRequest(args: StreamStartArgs, reply: ReplyRuntime, kind: MediaKind, requestId: string, onProgress: (progress: MediaProgress) => void): ProviderGenerateMediaInput {
+function mediaRoundRequest(args: StreamStartArgs, reply: ReplyRuntime, kind: MediaKind, requestId: string, onProgress: (progress: MediaProgress) => void, appDir: string | null): ProviderGenerateMediaInput {
   const tab = sbp('dez.model/tab', args.tabId) as Tab | null
-  const input = mediaRequestInput(kind, args.newestUserMessage, tab?.sections ?? [], args.inputRules)
+  const input = mediaRequestInput(kind, args.newestUserMessage, tab?.sections ?? [], args.inputRules, appDir)
   const parameters = (sbp('dez.model/settings/snapshot') as SettingsSnapshot).modelParameters[modelRefKey(args.model)]
   return {
     providerId: args.model.providerId,
@@ -1430,6 +1433,7 @@ async function runMediaRound(args: StreamStartArgs, reply: ReplyRuntime, kind: M
       }
     }
   }
+  const appDir = resume ? null : await sbp('dez.native/getAppDir') as string
   let result: ProviderGenerateMediaResult
   try {
     result = await sbp('dez.provider/generateMedia', resume ? {
@@ -1441,7 +1445,7 @@ async function runMediaRound(args: StreamStartArgs, reply: ReplyRuntime, kind: M
       requestId,
       signal: reply.abort.signal,
       onProgress,
-    } : mediaRoundRequest(args, reply, kind, requestId, onProgress)) as ProviderGenerateMediaResult
+    } : mediaRoundRequest(args, reply, kind, requestId, onProgress, appDir)) as ProviderGenerateMediaResult
   } catch (error) {
     // A request that went counts 0 only when the provider refused it, as a
     // refused request costs nothing (the rule of `model_invoke`), and a job

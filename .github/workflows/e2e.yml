@@ -9,6 +9,9 @@ on:
   # tests passing for the tagged commit.
   workflow_call:
 
+permissions:
+  contents: read
+
 concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -21,8 +24,51 @@ env:
   VJOBS: "1"
 
 # Every job removes the compromised eMudhra CA roots in its first step,
-# before any network request (see the e2e job). A new job must do the same.
+# before any network request. Any new job must do the same.
 jobs:
+  check:
+    name: Check Config, Scripts & Unit Tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Fix Ubuntu runner CA root bundle
+        uses: okTurtles/libcheloniajs/.github/actions/fix-ubuntu-ca-roots@main
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Pull Git LFS files
+        uses: ./.github/actions/pull-lfs-files
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --min-release-age=0
+
+      - name: Setup V
+        uses: ./.github/actions/setup-v
+
+      - name: Install Vulpi module
+        run: |
+          VULPI_TAG="$(node -p "require('./scripts/vulpi-pin.json').vulpiTag")"
+          VULPI_REPO="$(node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo")"
+          rm -rf ~/.vmodules/vulpi
+          mkdir -p ~/.vmodules
+          git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
+
+      - name: Run Vulpi check, shipped manifest check, and Vitest suite
+        run: |
+          node scripts/check-shipped-files.js
+          VJOBS=1 node scripts/vulpi.js check . --skip-fetch
+          npm test -- --testTimeout=30000
+
   e2e:
     name: E2E (Linux, WebDriver, ${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04
@@ -44,6 +90,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
@@ -71,10 +119,11 @@ jobs:
 
       - name: Install Vulpi module
         run: |
-          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
+          VULPI_TAG="$(node -p "require('./scripts/vulpi-pin.json').vulpiTag")"
+          VULPI_REPO="$(node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
 
       # dbus-daemon and python3-gi run the fake notification server of
       # tests/e2e/harness/notificationServer.py. WebKitGTK plays sound and
@@ -102,7 +151,7 @@ jobs:
 
       - name: Build debug app
         run: |
-          npx vulpi build --profile dev
+          node scripts/vulpi.js build --profile dev
           node scripts/stage-vulpi-debug.js target/debug
 
       - name: Run E2E tests under Xvfb

@@ -137,6 +137,10 @@ pub fn resource_dir() !string {
 		if os.is_dir(os.join_path(appimage_res, 'builtin-apps')) {
 			return appimage_res
 		}
+		lib_res := os.real_path(os.join_path(exe_dir, '..', 'lib', app_name, 'resources'))
+		if os.is_dir(os.join_path(lib_res, 'builtin-apps')) {
+			return lib_res
+		}
 	}
 	dev_res := os.join_path(os.getwd(), 'src-vulpi')
 	if os.is_dir(os.join_path(dev_res, 'builtin-apps')) {
@@ -147,6 +151,19 @@ pub fn resource_dir() !string {
 		return exe_parent_res
 	}
 	return error('Resource folder is unavailable.')
+}
+
+pub fn resolve_resource_path(relative string) !string {
+	parts := split_relative_path(relative)!
+	base := resource_dir()!
+	mut full := base
+	for p in parts {
+		full = os.join_path(full, p)
+	}
+	if !os.exists(full) {
+		return error('Resource file not found.')
+	}
+	return full
 }
 
 pub fn home_dir() !string {
@@ -349,6 +366,8 @@ pub fn make_private_folder(path string) ! {
 	}
 }
 
+const temp_file_tries = 100
+
 fn next_temp_suffix() string {
 	mut st := unsafe { g_tmp_seq }
 	st.mu.@lock()
@@ -357,6 +376,35 @@ fn next_temp_suffix() string {
 	st.mu.unlock()
 	pid := $if !windows { C.getpid() } $else { os.getpid() }
 	return '.${pid}.${seq}.tmp'
+}
+
+$if !windows {
+	fn create_temp_file_posix(dir string, prefix string, ext string, mode u32) !(string, int) {
+		flags := C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW
+		for _ in 0 .. temp_file_tries {
+			mut st := unsafe { g_tmp_seq }
+			st.mu.@lock()
+			st.seq++
+			seq := st.seq
+			st.mu.unlock()
+			pid := C.getpid()
+			candidate := if prefix.len > 0 {
+				'${prefix}.${pid}.${seq}${ext}'
+			} else {
+				os.join_path(dir, '.${pid}.${seq}${ext}')
+			}
+			fd := C.open(&char(candidate.str), flags, int(mode))
+			if fd >= 0 {
+				return candidate, fd
+			}
+			e := posix_errno()
+			if e == C.EEXIST {
+				continue
+			}
+			return error(posix_err_msg('Failed to create temporary file', e))
+		}
+		return error('Failed to create temporary file: all ${temp_file_tries} candidate names already exist')
+	}
 }
 
 pub struct PrivateFileWriter {
@@ -384,12 +432,7 @@ pub fn write_private_file(target string, data []u8) ! {
 		}
 		return
 	} $else {
-		tmp := os.join_path(parent, next_temp_suffix())
-		flags := C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW
-		fd := C.open(&char(tmp.str), flags, 0o600)
-		if fd < 0 {
-			return error(posix_err_msg('Failed to create temporary file', posix_errno()))
-		}
+		tmp, fd := create_temp_file_posix(parent, '', '.tmp', u32(0o600))!
 		mut write_ok := true
 		mut write_err := ''
 		mut written := 0
@@ -738,7 +781,7 @@ pub fn load_app_file_text(root FileRoot, relative string) !string {
 		}
 		return err
 	}
-	return validate_utf8_bytes(data) or { '' }
+	return validate_utf8_bytes(data)
 }
 
 fn unlock_folders_recursive(root_path string) {
@@ -1075,12 +1118,7 @@ fn write_exported_user_file(dest_path string, data []u8) ! {
 			return err
 		}
 	} $else {
-		part := '${dest_path}${next_temp_suffix()}.part'
-		flags := C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW
-		fd := C.open(&char(part.str), flags, 0o666)
-		if fd < 0 {
-			return error(posix_err_msg('Failed to create export file', posix_errno()))
-		}
+		part, fd := create_temp_file_posix('', dest_path, '.part', u32(0o666))!
 		mut ok := true
 		mut err_msg := ''
 		mut written := 0
@@ -1113,6 +1151,13 @@ fn write_exported_user_file(dest_path string, data []u8) ! {
 			return error(posix_err_msg('Failed to finalize export file', e))
 		}
 	}
+}
+
+pub fn export_text_file(content string, dest_path string) ! {
+	if dest_path.len == 0 || !os.is_abs_path(dest_path) || dest_path.contains('\0') {
+		return error('Export destination must be an absolute path.')
+	}
+	write_exported_user_file(dest_path, content.bytes())!
 }
 
 pub fn export_file(source string, dest_path string) ! {

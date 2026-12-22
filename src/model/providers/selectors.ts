@@ -270,7 +270,7 @@ async function shownPicturePart(picture: ShownPicture): Promise<ChatPart> {
 // names the image in another way) names only the file, like the editor's
 // broken-image box; the log has the cause.
 async function readRequestImage(path: string, appDir: string): Promise<StoredImage> {
-  const linked = isLinkedImagePath(path)
+  const linked = isLinkedImagePath(path, appDir)
   try {
     if (linked) {
       const file = await sbp('dez.controller/images/readFile', path) as File

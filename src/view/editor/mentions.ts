@@ -5,6 +5,7 @@ import { plainLiveText, type PlainLiveText } from '../../model/chat/content'
 import { assetJumps, jumpToAsset, mentionTarget, panelMentionTarget } from './assetJump'
 import { assetPreview } from './assetPreview'
 import { compactionBlockEnd } from './compactionBlock'
+import { editorAppDir, resolvedAppDir } from './images'
 import { sectionRolesChanged, sectionTexts } from './lineBlocks'
 import { pressClicks, widgetPressClicks } from './pressClicks'
 import { sectionMemo, sectionSpansField } from './sectionSpans'
@@ -83,7 +84,7 @@ const plainSection = sectionMemo(({ text, role }): PlainSection => {
 function findShownMentions(state: EditorState): ShownMention[] {
   const texts = sectionTexts(state)
   const plain = texts.map(({ key }) => plainSection(key))
-  const named = namedMentions(plain.map(({ section }) => section))
+  const named = namedMentions(plain.map(({ section }) => section), resolvedAppDir(state))
   const shown: ShownMention[] = []
   texts.forEach(({ from }, index) => {
     const { liveOffset } = plain[index]
@@ -167,8 +168,9 @@ const panelMentionClicks = widgetPressClicks(
  *  `ThreadEditor.vue`), with their preview boxes and their clicks, and the
  *  chips of the `@id`s of the Job result parts of the tool call panels.
  *  The state needs `sectionsField`. The CSS is in `dezTheme`. */
-export function mentionChips(): Extension {
+export function mentionChips(appDir?: (() => string | null) | string | null): Extension {
   return [
+    ...(appDir === undefined ? [] : [editorAppDir.of(appDir)]),
     sectionSpansField,
     mentionDecorationsField,
     assetPreview(),

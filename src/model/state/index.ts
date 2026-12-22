@@ -134,6 +134,7 @@ let promptsPersistenceReady = false
 let stopPromptsPersistWatch: WatchStopHandle | null = null
 let modelCachePersistenceReady = false
 let stopModelCachePersistWatch: WatchStopHandle | null = null
+let currentAppDir: string | null | undefined = undefined
 
 const persistSettings = debounce(() => {
   if (settingsPersistenceReady) void sbp('dez.model/appState/save')
@@ -472,9 +473,9 @@ function tabTitle(sections: Section[], current: string): string {
 // after the labels: it is not user text to scan.
 function sectionTitleText(section: Section): string {
   const lead = section.content.find((node) => node.kind === 'prompt' || node.text.trim() !== '')
-  if (lead?.kind !== 'prompt') return withAssetLabels(sectionVisibleText(section), section.role)
+  if (lead?.kind !== 'prompt') return withAssetLabels(sectionVisibleText(section), section.role, {}, currentAppDir)
   const after = contentVisibleText(section.content.slice(section.content.indexOf(lead) + 1))
-  return `[${lead.name || 'prompt'}] ${withAssetLabels(lead.body.trimStart() + after, section.role)}`
+  return `[${lead.name || 'prompt'}] ${withAssetLabels(lead.body.trimStart() + after, section.role, {}, currentAppDir)}`
 }
 
 function tabFromConversation(conv: ConversationData, overrides: Partial<Tab> = {}): Tab {
@@ -741,11 +742,11 @@ function cachedModel(model: ModelRef): ModelInfo | undefined {
 function tabContextEstimate(tab: Tab, model: ModelRef | null, answerCalls: readonly StreamedToolCall[] = []): number {
   if (!model) {
     // With no tools, the calls go as text, so no picture goes.
-    const { messages } = sectionsToStreamMessages(tab.sections, { providerId: '', modelId: '' }, { sendImages: true, sendTools: false })
+    const { messages } = sectionsToStreamMessages(tab.sections, { providerId: '', modelId: '' }, { sendImages: true, sendTools: false, appDir: currentAppDir })
     return estimatedRequestTokens({ tools: [], messages, answerCalls }, DEFAULT_FAMILY)
   }
 
-  const { messages, sendTools } = sbp('dez.model/streamMessagesForTab', tab.id, model) as RequestMessages
+  const { messages, sendTools } = sbp('dez.model/streamMessagesForTab', tab.id, model, currentAppDir) as RequestMessages
   const tools = sendTools ? TOOL_DEFINITIONS : []
   // Only a chat request has a system prompt, and only a normal tab sends
   // Dez's. A template with a problem sends no request, and
@@ -1527,12 +1528,16 @@ export default sbp('sbp/selectors/register', {
   // incognito). A model that the model cache knows not to read images gets
   // only the text of each reference, with no path. An unknown model (no
   // flag, or not in the cache yet) gets the images.
-  'dez.model/streamMessagesForTab' (tabId: string, model: ModelRef): RequestMessages {
+  'dez.model/setAppDir' (dir: string | null | undefined): void {
+    currentAppDir = dir
+  },
+
+  'dez.model/streamMessagesForTab' (tabId: string, model: ModelRef, appDir: string | null | undefined = currentAppDir): RequestMessages {
     const tab = useTabStore().tabs.find((candidate) => candidate.id === tabId)
     if (!tab) return { messages: [], imagesLeftOut: 0, imagesOverLimit: 0, newestUserMessage: '', sendTools: false }
 
     const sendTools = sbp('dez.model/requestSendsTools', model, tabId) as boolean
-    const options = { ...imageOptionsOf(cachedModel(model) ?? { id: model.modelId }), sendTools }
+    const options = { ...imageOptionsOf(cachedModel(model) ?? { id: model.modelId }), sendTools, appDir }
     return { ...sectionsToStreamMessages(tab.sections, model, options), sendTools }
   },
 

@@ -30,8 +30,9 @@ export function assetsOf(
     fileInputs?: ReadonlySet<string>
     replySections?: readonly string[]
   } = {},
+  appDir: string | null = '/home/u/.config/dez',
 ): CompactionAsset[] {
-  const found = [...conversationAssets(sections).found.values()]
-  const scope = compactionScope(sections, replySectionId)
-  return compactionAssets({ sections, scope, found, places: assetPlaces(sections, found), facts, jobInputs, fileInputs, replySections })
+  const found = [...conversationAssets(sections, appDir).found.values()]
+  const scope = compactionScope(sections, replySectionId, appDir)
+  return compactionAssets({ sections, scope, found, places: assetPlaces(sections, found, appDir), facts, jobInputs, fileInputs, replySections })
 }

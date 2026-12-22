@@ -186,8 +186,8 @@ fn response_headers_pairs(h http.Header) [][]string {
 }
 
 pub fn format_http_error(prefix string, url string, err IError) string {
-	safe_url := redact_url_for_error(url)
-	mut msg := err.msg()
+	safe_url := sanitize_utf8_lossy(redact_url_for_error(url))
+	mut msg := sanitize_utf8_lossy(err.msg())
 	if url.len > 0 && msg.contains(url) {
 		msg = msg.replace(url, safe_url)
 	}
@@ -195,32 +195,62 @@ pub fn format_http_error(prefix string, url string, err IError) string {
 }
 
 pub fn http_request(input HttpRequestInput) !HttpBridgeResponse {
-	_ := validate_external_url(input.url)!
-	method := parse_http_method(input.method)!
-	header := build_request_headers(input.headers)!
+	mut cur_url := input.url
+	mut cur_method := parse_http_method(input.method)!
+	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
 	timeout_ms := clamp_timeout_ms(input.timeout, http_default_timeout_ms)
 	max_bytes := clamp_max_bytes(input.max_bytes, http_default_max_bytes, http_default_download_max_bytes)
 	dur := time.Duration(timeout_ms) * time.millisecond
-	mut req := http.Request{
-		method:               method
-		url:                  input.url
-		header:               header
-		user_agent:           ''
-		data:                 input.body or { '' }
-		read_timeout:         dur
-		write_timeout:        dur
-		stop_receiving_limit: i64(max_bytes) + 1
+	ssl_cfg := stream_ssl_connect_config()!
+
+	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
+		parsed := validate_external_url(cur_url)!
+		header := build_request_headers(cur_headers)!
+		mut req := http.Request{
+			method:               cur_method
+			url:                  cur_url
+			header:               header
+			user_agent:           ''
+			data:                 cur_body
+			read_timeout:         dur
+			write_timeout:        dur
+			validate:             ssl_cfg.validate
+			verify:               ssl_cfg.verify
+			allow_redirect:       false
+			stop_receiving_limit: i64(max_bytes) + 1
+		}
+		resp := req.do() or { return error(format_http_error('HTTP request failed', cur_url, err)) }
+		if resp.status_code in [301, 302, 303, 307, 308] {
+			if loc := resp.header.get(.location) {
+				if redirect_idx == http_max_redirects {
+					return error('Too many redirects.')
+				}
+				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
+				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
+				resolved := next_url.resolve_reference(parsed_loc)!
+				if !same_http_origin(parsed, resolved) {
+					cur_headers = strip_sensitive_redirect_headers(cur_headers)
+				}
+				cur_url = resolved.str()
+				if resp.status_code in [301, 302, 303] && cur_method != .head {
+					cur_method = .get
+					cur_body = ''
+				}
+				continue
+			}
+		}
+		if u64(resp.body.len) > max_bytes {
+			return error('HTTP response exceeds maximum allowed size (${max_bytes} bytes).')
+		}
+		return HttpBridgeResponse{
+			status:      u16(resp.status_code)
+			status_text: resp.status_msg
+			headers:     response_headers_pairs(resp.header)
+			body:        resp.body.bytes()
+		}
 	}
-	resp := req.do() or { return error(format_http_error('HTTP request failed', input.url, err)) }
-	if u64(resp.body.len) > max_bytes {
-		return error('HTTP response exceeds maximum allowed size (${max_bytes} bytes).')
-	}
-	return HttpBridgeResponse{
-		status:      u16(resp.status_code)
-		status_text: resp.status_msg
-		headers:     response_headers_pairs(resp.header)
-		body:        resp.body.bytes()
-	}
+	return error('Too many redirects.')
 }
 
 // --- Download with DownloadRule ---
@@ -485,6 +515,7 @@ fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx Do
 	mut cur_url := input.url
 	mut cur_method := parse_http_method(input.method)!
 	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
 
 	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
 		if handle.is_cancelled() {
@@ -497,7 +528,7 @@ fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx Do
 		defer {
 			conn.close() or {}
 		}
-		send_http1_request(mut conn, cur_method, parsed, input.headers, cur_body)!
+		send_http1_request(mut conn, cur_method, parsed, cur_headers, cur_body)!
 
 		mut head_buf := []u8{cap: 4096}
 		mut rbuf := []u8{len: 8192}
@@ -533,6 +564,9 @@ fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx Do
 				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
 				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
 				resolved := next_url.resolve_reference(parsed_loc)!
+				if !same_http_origin(parsed, resolved) {
+					cur_headers = strip_sensitive_redirect_headers(cur_headers)
+				}
 				cur_url = resolved.str()
 				if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
 					cur_method = .get
@@ -780,8 +814,68 @@ pub fn http_stream_event_done() string {
 	return '{"kind":"Done"}'
 }
 
+pub fn sanitize_utf8_lossy(s string) string {
+	if s.len == 0 {
+		return ''
+	}
+	mut dec := TextDecoder{}
+	return dec.push(s.bytes()) + dec.finish()
+}
+
 pub fn http_stream_event_error(msg string) string {
-	return '{"kind":"Error","data":${json_quote(msg)}}'
+	return '{"kind":"Error","data":${json_quote(sanitize_utf8_lossy(msg))}}'
+}
+
+pub fn url_origin_key(parsed urllib.URL) string {
+	scheme := parsed.scheme.to_lower()
+	host := parsed.hostname().to_lower()
+	mut port_str := parsed.port()
+	if (scheme == 'https' && port_str == '443') || (scheme == 'http' && port_str == '80') {
+		port_str = ''
+	}
+	formatted_host := if host.contains(':') && !host.starts_with('[') {
+		'[${host}]'
+	} else {
+		host
+	}
+	if port_str.len > 0 {
+		return '${scheme}://${formatted_host}:${port_str}'
+	}
+	return '${scheme}://${formatted_host}'
+}
+
+pub fn same_http_origin(a urllib.URL, b urllib.URL) bool {
+	return url_origin_key(a) == url_origin_key(b)
+}
+
+pub fn strip_sensitive_redirect_headers(headers map[string]string) map[string]string {
+	mut out := map[string]string{}
+	for k, v in headers {
+		lk := k.to_lower().trim_space()
+		if lk in ['authorization', 'proxy-authorization', 'cookie', 'cookie2', 'x-api-key',
+			'x-goog-api-key', 'host'] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+pub fn stream_ssl_connect_config() !ssl.SSLConnectConfig {
+	env_file := os.getenv('SSL_CERT_FILE').trim_space()
+	if env_file != '' {
+		if !os.is_file(env_file) {
+			return error('SSL_CERT_FILE does not exist: ${env_file}')
+		}
+		return ssl.SSLConnectConfig{
+			verify:   env_file
+			validate: true
+		}
+	}
+	return ssl.SSLConnectConfig{
+		verify:   ''
+		validate: true
+	}
 }
 
 fn dial_stream_connection(parsed urllib.URL, timeout time.Duration) !net.Connection {
@@ -796,9 +890,8 @@ fn dial_stream_connection(parsed urllib.URL, timeout time.Duration) !net.Connect
 		80
 	}
 	if scheme == 'https' {
-		mut sconn := ssl.new_ssl_conn(ssl.SSLConnectConfig{
-			verify: ''
-		})!
+		ssl_cfg := stream_ssl_connect_config()!
+		mut sconn := ssl.new_ssl_conn(ssl_cfg)!
 		sconn.set_read_timeout(timeout)
 		sconn.set_write_timeout(timeout)
 		sconn.dial(host, port)!
@@ -917,6 +1010,7 @@ fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmi
 	mut cur_url := input.url
 	mut cur_method := parse_http_method(input.method)!
 	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
 	timeout_ms := clamp_timeout_ms(input.timeout, http_default_stream_timeout_ms)
 	dur := time.Duration(timeout_ms) * time.millisecond
 
@@ -943,7 +1037,7 @@ fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmi
 		mut has_accept_enc := false
 		mut has_conn := false
 		mut has_len := false
-		for k, v in input.headers {
+		for k, v in cur_headers {
 			if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
 				return error('Invalid characters in HTTP header.')
 			}
@@ -1012,6 +1106,9 @@ fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmi
 				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
 				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
 				resolved := next_url.resolve_reference(parsed_loc)!
+				if !same_http_origin(parsed, resolved) {
+					cur_headers = strip_sensitive_redirect_headers(cur_headers)
+				}
 				cur_url = resolved.str()
 				if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
 					cur_method = .get

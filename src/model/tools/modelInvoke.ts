@@ -173,6 +173,8 @@ export interface InvocationFacts {
   providerSettings: Readonly<Record<string, Record<string, boolean>>>
   /** The sections of the tab of the call. */
   sections: readonly Section[]
+  /** The app folder used to verify stored image paths in agent text. */
+  appDir: string | null
 }
 
 // The request kind of a model that `model_invoke` takes. Dez sends no
@@ -243,14 +245,14 @@ function chatContent(provider: ProviderInfo, model: ModelInfo, source: PromptReq
  *  - for a text model: a clip that the model does not get, too many video
  *    clips, or an image for a model that reads none (`chatContent`);
  *  - no text for a model that needs one. */
-export function modelInvocation(args: ToolArguments, { cache, providers, modelParameters, providerSettings, sections }: InvocationFacts): ModelInvocation {
+export function modelInvocation(args: ToolArguments, { cache, providers, modelParameters, providerSettings, sections, appDir }: InvocationFacts): ModelInvocation {
   const { provider, model } = namedModelTarget(cache, providers, typeof args.model === 'string' ? args.model : '')
   const kind = invokedKind(model)
   const timeoutMs = jobTimeoutMs(args, DEFAULT_INVOKE_TIMEOUT_SECONDS)
   const chosen = modelParameters[modelRefKey({ providerId: provider.id, modelId: model.id })]
   const parameters = { ...chosen, ...parameterValuesArgument(model, args, chosen) }
 
-  const assets = conversationAssets(sections)
+  const assets = conversationAssets(sections, appDir)
   const source = promptRequestSource(typeof args.prompt === 'string' ? args.prompt : '', assets)
   const [nextId] = newMediaIds(sections.map(sectionPlainText), 1)
   if (source.fontIds.length > 0) throw new ToolError(fontsInPromptText(source.fontIds))

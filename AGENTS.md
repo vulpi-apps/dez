@@ -8,11 +8,11 @@ If `CLAUDE.md` exists in this repository, it is a symlink to this file; edit onl
 
 ```bash
 npm ci                         # install dependencies before building or packaging
-npm run dev                    # frontend only, no Tauri shell
-npm run tauri dev              # full desktop app
+npm run dev                    # frontend only, no Vulpi shell
+npm run vulpi -- dev           # full desktop app
 npm run build                  # frontend only: vue-tsc --noEmit && vite build
-npm run tauri build            # production Tauri bundle; on Linux use build:linux:appimage (GStreamer paths, patchelf), on macOS build:macos:dmg (its DMG has "Allow Dez")
-npm test                       # unit tests (Vitest)
+npm run build:app              # production Vulpi desktop binary (`node scripts/vulpi.js build --profile release`); on Linux use build:linux:appimage, on macOS build:macos:dmg
+npm test                       # unit tests (Vitest + scripts/*.test.js via node --test)
 npm run test:watch             # unit tests in watch mode
 npm run test:e2e               # WebDriver UI tests on the real app; Linux only (see vitest.e2e.config.ts)
 npm run typecheck:e2e          # type-check tests/e2e (`npm run build` does not)
@@ -20,22 +20,23 @@ npm run build:desktop          # native bundle for the current platform
 npm run build:linux:appimage   # Linux AppImage for the host arch; Linux only; needs patchelf
 npm run build:macos:dmg        # Apple Silicon macOS DMG; macOS only
 npm run build:macos:app        # Apple Silicon macOS .app; macOS only
-npm run bump-version -- [--check] <version>          # npm, Tauri, and Cargo version files; --check only checks
+npm run bump-version -- [--check] <version>          # npm, Vulpi config/capabilities, and V module version files; --check only checks
 node scripts/release-notes.js <tag> [--out <file>]   # release notes body for a tag
 node scripts/update-ffmpeg.js <release tag>           # vendor the ffmpeg and ffprobe programs of a release
 node scripts/update-deno.js <version>                 # vendor the Deno program of a release (dez-deno), with its license texts
-node scripts/update-libs.js                           # vendor the libraries that Dez ships for the code of runs (src-tauri/libs/)
+node scripts/update-libs.js                           # vendor the libraries that Dez ships for the code of runs (src-vulpi/libs/)
 node scripts/fetch-programs.js [--target <triple>]    # download the bundled programs and skia-canvas's native file of a build target (default: this computer)
-node scripts/update-fonts.js                          # vendor the fonts that Dez ships (src-tauri/fonts/)
+node scripts/check-shipped-files.js                   # verify fonts/ and libs/ against their pinned SHA-256 manifests
+node scripts/update-fonts.js                          # vendor the fonts that Dez ships (src-vulpi/fonts/)
 npm run preview                # preview the built frontend
-cd src-tauri && cargo check
-cd src-tauri && cargo test
+VJOBS=1 node scripts/vulpi.js check .
+v -cc gcc test src-vulpi
 ```
 
-- Tauri build scripts first run `npm run clean:rust` (`scripts/clean-rust.js`) and `scripts/fetch-programs.js`. A bare `cargo` build runs neither.
+- `scripts/vulpi.js` checks pinned Vulpi `v0.22.0` (`scripts/vulpi-pin.json`) and runs `scripts/fetch-programs.js` before `build`, `dev`, or `bundle`. A bare `v` compile runs neither.
 - `build:linux:appimage` runs `scripts/build-linux-appimage.js`; the AppImage bundles the build host's GStreamer plugins.
-- macOS builds need Xcode 26+: `build:macos:*` first compile the app icon (`scripts/build-macos-icon.js`); a bare `tauri build` on macOS fails without it.
-- `build:macos:dmg` builds the app, then `scripts/build-macos-dmg.js` makes the DMG with dmgbuild from `src-tauri/dmg/`. It needs `python3` 3.11+; `scripts/dmgbuild-requirements.txt` pins the Python wheels by hash, with the 14-day rule of `.npmrc`.
+- macOS builds need Xcode 26+: `build:macos:*` first compile the app icon (`scripts/build-macos-icon.js`), build/bundle via `scripts/vulpi.js`, and finalize inside-out codesigning via `scripts/build-macos-app.js`; a bare `vulpi bundle` on macOS fails without `Assets.car`.
+- `build:macos:dmg` builds the app, then `scripts/build-macos-dmg.js` makes the DMG with dmgbuild from `src-vulpi/dmg/`. It needs `python3` 3.11+; `scripts/dmgbuild-requirements.txt` pins the Python wheels by hash, with the 14-day rule of `.npmrc`.
 - The user docs of packaging and releases are in `docs/PACKAGING.md`.
 - Releases: run `npm run bump-version` and commit before you tag. A pushed `v*` tag runs `.github/workflows/release-desktop.yml`.
 - CI rules are in the workflow comments: the CA roots step that starts every job, the one step that may read `ZAI_API_KEY`, the Git LFS files of a job (`.github/actions/pull-lfs-files`), the bundled programs of a job (`.github/actions/fetch-programs`).
@@ -46,13 +47,13 @@ Commit messages must use an 80-character maximum line width for both subject and
 
 ## Architecture
 
-Dez follows an SBP MVC pattern: selectors are the cross-layer API, and code lives in the owning MVC layer. Tauri v2 is the Rust backend; Vue 3 / TypeScript / Vite is the frontend. Pinia setup stores are internal model details.
+Dez follows an SBP MVC pattern: selectors are the cross-layer API, and code lives in the owning MVC layer. Vulpi (`src-vulpi/`) is the V backend; Vue 3 / TypeScript / Vite is the frontend. Pinia setup stores are internal model details.
 
 - `src/model/`: domain state, persistence formats, providers, chat/stream model logic, and model selectors.
-- `src/controller/`: user workflows, startup/shutdown, native/Tauri boundaries, the native menubar, HTTP runtime orchestration, updates, and diagnostics.
+- `src/controller/`: user workflows, startup/shutdown, native/Vulpi boundaries, the native menubar, HTTP runtime orchestration, updates, and diagnostics.
 - `src/view/`: Vue UI, view composables, CodeMirror editor services, toast/theme/clipboard UI selectors, and reactive read adapters.
 - `src/utils/`: cross-layer utilities only.
-- `src-tauri/`: Rust commands, native HTTP bridge, persistence file I/O, the runs of the bundled programs, the scheme of the app frames, credential storage, and app bootstrap; and the files that Dez ships (programs, fonts, libraries, built-in apps).
+- `src-vulpi/`: V commands, native HTTP bridge, persistence file I/O, the runs of the bundled programs, the scheme of the app frames, credential storage, opener/notifications/idle integration, and app bootstrap; and the files that Dez ships (programs, fonts, libraries, built-in apps).
 
  Always build code cleanly, modularly, and with proper architecture and separation of concerns.
 
@@ -67,7 +68,7 @@ ThreadEditor (CodeMirror doc) syncs to the active tab's sections
     -> a message that cannot go gets a "Cannot send" toast and no request
     -> dez.stream/start: one reply is one agent section
       -> chat rounds: dez.provider/streamChat -> dez.http/stream
-           -> dez.native/streamHttp -> Rust http_bridge::stream_http
+           -> dez.native/streamHttp -> V http_bridge.v stream_http
          -> openaiSse.ts / anthropicSse.ts split the stream (tokens, thinking, tool calls, usage, images, audio)
          -> tokens go to the store at once, and to the editor if the tab is visible, in one update a frame (dez.editor/*)
          -> a round that ends with tool calls runs them (dez.controller/tools/run), then sends the next round
@@ -160,7 +161,7 @@ ThreadEditor (CodeMirror doc) syncs to the active tab's sections
 - `controller/notifications.ts`, `view/sound.ts`, `assets/sounds/`: the reply-end alerts (sound, system notification).
 - `controller/diagnostics/`: `dez.diagnostics/*`: sanitized probes, and the developer's request log (`requestLog.ts`).
 - `model/shortcuts.ts`: the editable shortcut registry; user overrides are in the settings store.
-- `controller/menu.ts`: the native menubar and the context menus (Tauri only; the asset menu has Reveal in File Manager and Export; the tab menu has Reveal in File Manager, Open Work Folder, and Delete…). `view/composables/useKeyboardShortcuts.ts`: app keys.
+- `controller/menu.ts`: the native menubar and the context menus (desktop only; the asset menu has Reveal in File Manager and Export; the tab menu has Reveal in File Manager, Open Work Folder, and Delete…). `view/composables/useKeyboardShortcuts.ts`: app keys.
 - `controller/window.ts`, `windowFit.ts`: restore and save the window size and position.
 - `view/app/AppLayout.vue`: layout and bottom bar (`ModelSelector.vue`, `view/thread/UsageLabel.vue`, `view/thread/JobsButton.vue`, `view/thread/SubmitButton.vue`, `view/thread/IncognitoButton.vue`, the Help button).
 - `view/thread/UsageLabel.vue`, `tokenLabel.ts`, `costLabel.ts`, `moneyLimitLabel.ts`: the token count, the cost, and the money limit (with its popup) of the active tab's conversation.
@@ -168,7 +169,7 @@ ThreadEditor (CodeMirror doc) syncs to the active tab's sections
 - `view/composables/useActiveContextSize.ts`: the one view read of the context size; never read it in a `computed`.
 - `view/model-selector/`: `ModelPicker.vue` (a virtual list), `ModelOutputFilter.vue`, `ProviderSettingsPopup.vue` (toggles and "Model Parameters" of the active model), `pickerResize.ts` and `PickerHandles.vue` (the resize of the boxes of the bottom bar: the picker, the settings panel, and the jobs popup).
 - `view/history/HistoryPanel.vue`: saved conversations.
-- `view/help/HelpView.vue`: the Help panel. Keep its texts true when a rule that they tell changes (the Assets page tells the asset rules; the Fonts page tells the rules of the fonts; the Apps page tells the rules of the apps, of the code that a model runs, and of the sandbox; the Providers page tells the ways of a provider that change what you pay or what leaves the computer). The Apps page lists the built-in apps by hand (`BUILT_IN_APPS`; `tests/e2e/help.e2e.ts` checks it against `src-tauri/builtin-apps/`); Thank You reads the `libraries` of `src-tauri/libs/manifest.json`.
+- `view/help/HelpView.vue`: the Help panel. Keep its texts true when a rule that they tell changes (the Assets page tells the asset rules; the Fonts page tells the rules of the fonts; the Apps page tells the rules of the apps, of the code that a model runs, and of the sandbox; the Providers page tells the ways of a provider that change what you pay or what leaves the computer). The Apps page lists the built-in apps by hand (`BUILT_IN_APPS`; `tests/e2e/help.e2e.ts` checks it against `src-vulpi/builtin-apps/`); Thank You reads the `libraries` of `src-vulpi/libs/manifest.json`.
 - `view/help/ShippedFonts.vue`, `shippedFontCards.ts`: the cards of the shipped fonts on the Fonts page, in a small read-only editor view.
 - `view/confirm/`: `dez.ui/confirm`, the in-app yes/no prompt (with an optional checkbox), or a notice with one OK button.
 - `view/prompts/PromptManager.vue`, `view/thread/PromptAutocomplete.vue`: saved prompts and `/prompt ` insertion.
@@ -187,7 +188,7 @@ ThreadEditor (CodeMirror doc) syncs to the active tab's sections
 - `dez.controller/*`: `src/controller/`
 - `dez.stream/*`: `src/controller/stream.ts`
 - `dez.http/*`: `src/controller/http.ts`
-- `dez.native/*`: `src/controller/native.ts`, the only frontend module that calls Tauri `invoke()`
+- `dez.native/*`: `src/controller/native.ts`, the only frontend module that calls Vulpi `invoke()` / `invokeBinary()`
 - `dez.diagnostics/*`: `src/controller/diagnostics/` (sanitized probes, and the developer's request log; no secrets)
 - `dez.editor/*`: `src/view/editor/selectors.ts`
 - `dez.ui/*`: `src/view/toast/selectors.ts`, `src/view/confirm/selectors.ts`, `src/view/theme.ts`, `src/view/clipboard.ts`, `src/view/sound.ts`, `src/view/apps/hiddenAppFrame.ts`, `src/view/panels.ts`
@@ -195,7 +196,7 @@ ThreadEditor (CodeMirror doc) syncs to the active tab's sections
 Rules:
 
 - Components call `dez.controller/*` for workflows, `dez.ui/*` for UI services, and data domains only for direct reads.
-- Components and stores never call `dez.native/*`, import Tauri APIs, call `invoke()`, or `fetch()` at runtime.
+- Components and stores never call `dez.native/*`, import Vulpi APIs, call `invoke()`, or `fetch()` at runtime.
 - Put selector behavior in the registered function body (`export default sbp('sbp/selectors/register', { 'domain/selector': function (...) { ... } })`), not in a same-file wrapper helper.
 - No selectors that only forward to another selector, and no controller aliases for simple model mutations (call `dez.model/settings/historyOpen`, not a new `dez.controller/openHistory`).
 - Selectors are for high-level, cross-module actions; file-local handlers and helpers are plain functions. Prefer one selector with options over near-duplicates.
@@ -213,10 +214,10 @@ Rules:
 ### Providers (`src/model/providers/`)
 
 - Every provider is one plain-JSON `ProviderConfig` (`config.ts`), served by one `Provider` class (`provider.ts`) over two wire formats (`apiFormats.ts`: `openai`, `anthropic`).
-- Built-ins are in `builtins.ts` (add a config literal; no Rust change); custom providers are in `app_state.json`; `registry.ts` finds both. `docs/CUSTOM_PROVIDERS.md` tells users each config field: keep it true when a field changes.
+- Built-ins are in `builtins.ts` (add a config literal; no V backend change); custom providers are in `app_state.json`; `registry.ts` finds both. `docs/CUSTOM_PROVIDERS.md` tells users each config field: keep it true when a field changes.
 - Put provider differences in config data, never in `if (providerId === …)` branches. Format code knows no provider name.
 - Provider ids must pass `isValidProviderId` (`config.ts`).
-- Chat and model HTTP stays in TypeScript (`dez.provider/*`, `dez.http/*`), not in Rust.
+- Chat and model HTTP stays in TypeScript (`dez.provider/*`, `dez.http/*`), not in the V backend.
 - What a model can do is config data, kept on `ModelInfo`: thinking (`thinking.ts`), outputs and request kinds (`types.ts`, `modelParsing.ts`), image, audio, and video input (`modelAudioInput`, `modelVideoInput`), tool calling.
 - Toggles are per model: `modelToggles.ts` is the one rule, which the popup and the chat request both read.
 - Prompt cache: earlier messages, the system prompt, and the tools array must stay the same bytes in every later request, until a compaction (`apiFormats.ts`, `model/streams/messages.ts`).
@@ -238,28 +239,26 @@ Rules:
 
 `src/view/toast/`: emit with `dez.ui/toast`. Payloads and rules: `src/view/toast/README.md`. Chat request errors are sticky error toasts; the thread shows no error text. A toast with a `tabId` shows only while its tab is active (`tabToasts.ts`).
 
-### Backend (`src-tauri/src/`)
+### Backend (`src-vulpi/`)
 
-- **Keep Rust barebones**: a thin, generic OS interface, not a per-feature API. Reuse or generalize a command (e.g. `load_app_file`) instead of adding a near-copy.
-- `commands.rs`, `http_bridge.rs`, `notification.rs`, `idle.rs`: Tauri commands, registered in `lib.rs`.
-- `http_bridge.rs`: generic HTTP request, stream, and download. A request body is text or base64 text, never a JSON number array (slow).
-- Rust HTTP is reqwest with rustls and the OS root store, not native-tls (no OpenSSL); the reason is in `Cargo.toml`.
-- `bundled_tools.rs`, `confinement.rs`: one run of a program of `../binaries/` in a run folder of the cache root, by the rules of its program (`ProgramRules`) and under the OS rule of its run (the files that it can open, no network; on Linux also its system calls). `run_places` gives a Deno run its other places: the libraries and the fonts (read only), the work folder of its conversation, its app, and skia-canvas.
-- `app_frames.rs`, `app_client.js`: the `dezapp://` scheme that serves the files of a UI app to its frame, and the shipped libraries at `~libs/` in the folder of each app; the guards of the app frames (the policy of each answer, the navigation guard, the rules of the webview); and Dez's script for the page of an app (`~dez.js`).
-- `notification.rs`, `idle.rs`, `session_bus.rs`: system notifications, the user's idle time, and the one Linux D-Bus session connection.
-- `persistence.rs`: the file roots (`app`, `cache`, and `FileRoot::Resource`: Tauri's resource dir, read only) and raw private-file I/O; write every private file with `write_private_file` or `PrivateFileWriter`. The places that programs own (`is_program_owned`: the cache root, `apps/`, `work/`) have rules of their own (`link_roots`, `through_link`). `export_file` (the `export_file` command of `commands.rs`) copies an asset only to a path that the save dialog put in the plugin-fs scope.
-- `key_store.rs`: `provider_keys.json`. `copilot.rs`: Copilot device flow and token refresh.
-- `lib.rs`: plugins, permission reasons, app bootstrap, and the quit hook that stops the bundled tools.
-- `../tauri.linux.conf.json`: the Linux copy of the main window, with Tauri's native file drop on.
-- `../binaries/`: the ffmpeg (a build of taoeffect/dez-ffmpeg), ffprobe, and Deno programs that Dez ships, with `manifest.json` and their license texts. Only `scripts/update-ffmpeg.js` and `scripts/update-deno.js` write the tracked files; `scripts/fetch-programs.js` downloads the programs, and `../build.rs` checks them.
-- `../fonts/`: the fonts that Dez ships for ffmpeg's text filters, and the canvas and the Wanim scenes of a script run (Git LFS), with their licenses and `manifest.json`; only `scripts/update-fonts.js` writes it, `../build.rs` checks it, and `bundle.resources` ships it.
-- `../libs/`: the libraries that Dez ships for the code of runs and the pages of UI apps, with Dez's own `dez-media`, `import_map.json`, and `manifest.json`. Each library has a `SKILL.md` for a model (numpy-ts and opentype.js are parts of Wanim). Only `scripts/update-libs.js` writes the vendored folders (with the patches of Wanim, `scripts/wanim-patches.js`), `../build.rs` checks them (`check_libs`), and `bundle.resources` ships the folder.
-- `../builtin-apps/`: the built-in script apps (`dez-align`, `dez-beats`, `dez-captions`, `dez-chart`, `dez-cuts`, `dez-font-preview`, `dez-onsets`, `dez-sync`, `dez-title`), which run from the bundle, read only. The `dez-` prefix is theirs (`BUILT_IN_APP_PREFIX`, `src/model/tools/appManifest.ts`): no app of the user can have it, and the `apps` tool marks them `built-in`. `bundle.resources` ships it.
+- **Keep the V backend barebones**: a thin, generic OS interface, not a per-feature API. Reuse or generalize a command (e.g. `load_app_file`) instead of adding a near-copy.
+- `commands.v`, `http_bridge.v`, `notification.v`, `idle.v`: Vulpi IPC commands, registered in `main.v` and `commands.v`.
+- `http_bridge.v`: generic HTTP request, stream, and download. A request body is text or base64 text, never a JSON number array (slow). TLS validates certificates against OS trust roots (`SSLConnectConfig{ validate: true }`) and strips sensitive headers on cross-origin redirects.
+- `bundled_tools.v`, `confinement.v`: one run of a program of `binaries/` in a run folder of the cache root, by the rules of its program (`ProgramRules`) and under the OS rule of its run (`vulpi.plugins.confinement`: Landlock/Seccomp on Linux, Seatbelt on macOS, Job objects on Windows). `run_places` gives a Deno run its other places: the libraries and the fonts (read only), the work folder of its conversation, its app, and skia-canvas.
+- `app_frames.v`, `app_client.js`: the `dezapp://` scheme that serves the files of a UI app to its frame, and the shipped libraries at `~libs/` in the folder of each app; the guards of the app frames (the policy of each answer, the navigation guard, the rules of the webview); and Dez's script for the page of an app (`~dez.js`).
+- `notification.v`, `idle.v`: system notifications and the user's idle time via `vulpi.plugins.idle`.
+- `persistence.v`: the file roots (`app`, `cache`, and `FileRoot.resource`: the app resource dir, read only) and raw private-file I/O; write every private file with `write_private_file`. The places that programs own (`is_program_owned`: the cache root, `apps/`, `work/`) have rules of their own. `export_file` copies an asset only to a path recorded in `PickedTargets` by `dialog.save`.
+- `key_store.v`: `provider_keys.json`. `copilot.v`: Copilot device flow and token refresh.
+- `main.v`: embedded capabilities (`vulpi.capabilities.json`), plugin adapter allowlists, app bootstrap, and the cleanup hook that stops the bundled tools. Native file drop is enabled on Linux (`dez_window_drag_drop_enabled`).
+- `binaries/`: the ffmpeg (a build of taoeffect/dez-ffmpeg), ffprobe, and Deno programs that Dez ships, with `manifest.json` and their license texts. Only `scripts/update-ffmpeg.js` and `scripts/update-deno.js` write the tracked files; `scripts/fetch-programs.js` downloads the programs, and `manifest_check.v` + `scripts/check-shipped-files.js` check them.
+- `fonts/`: the fonts that Dez ships for ffmpeg's text filters, and the canvas and the Wanim scenes of a script run (Git LFS), with their licenses and `manifest.json`; only `scripts/update-fonts.js` writes it, `manifest_check.v` checks it, and `bundle.resources` ships it.
+- `libs/`: the libraries that Dez ships for the code of runs and the pages of UI apps, with Dez's own `dez-media`, `import_map.json`, and `manifest.json`. Each library has a `SKILL.md` for a model (numpy-ts and opentype.js are parts of Wanim). Only `scripts/update-libs.js` writes the vendored folders (with the patches of Wanim, `scripts/wanim-patches.js`), `manifest_check.v` checks them (`check_libs`), and `bundle.resources` ships the folder.
+- `builtin-apps/`: the built-in script apps (`dez-align`, `dez-beats`, `dez-captions`, `dez-chart`, `dez-cuts`, `dez-font-preview`, `dez-onsets`, `dez-sync`, `dez-title`), which run from the bundle, read only. The `dez-` prefix is theirs (`BUILT_IN_APP_PREFIX`, `src/model/tools/appManifest.ts`): no app of the user can have it, and the `apps` tool marks them `built-in`. `bundle.resources` ships it.
 - `../dmg/`: the files of the macOS DMG (`scripts/build-macos-dmg.js`): the window background, the layout (`settings.py`), "Allow Dez" and its icon, and `README.txt`.
 
 ## Persistence layout
 
-All app data is under `~/.config/dez/`, except the temp copies of clips and the run folders of the bundled tools. TypeScript owns every format; Rust only moves raw strings and bytes. The libraries, the built-in apps, and the fonts that Dez ships are in the app bundle (Tauri's resource dir), never in a Dez folder.
+All app data is under `~/.config/dez/`, except the temp copies of clips and the run folders of the bundled tools. TypeScript owns every format; V only moves raw strings and bytes. The libraries, the built-in apps, and the fonts that Dez ships are in the app bundle's resource dir, never in a Dez folder.
 
 **"The Dez folders"** means every folder that Dez manages: the app root (`~/.config/dez/`) and Dez's folder in the OS cache (`<OS cache>/dez/`). Nothing else is a Dez folder.
 
@@ -280,7 +279,7 @@ The JSON and conversation files go through `dez.persistence/*` only; the asset f
 - `<OS cache>/dez/font-previews/`: the kept previews of the stored fonts (`src/model/chat/fontPreviews.ts`). A shipped font has no kept preview.
 - Linked files: a dropped file that is in no temp folder and no Dez folder stays where it is (`src/model/chat/linkedFiles.ts`). Dez never deletes it.
 - A text edit or a conversation delete leaves the stored files. The trash of an image, a player, or a font card, Delete Unreferenced Files (`src/model/chat/unusedFiles.ts`), or a compaction (`src/model/streams/compactionFiles.ts`) deletes a stored file.
-- `provider_keys.json`: API keys and Copilot tokens (`src-tauri/src/key_store.rs`).
+- `provider_keys.json`: API keys and Copilot tokens (`src-vulpi/key_store.v`).
 
 Do not ever read, view, print, or `cat` `~/.config/dez/provider_keys.json`; it can contain API keys and OAuth tokens.
 
@@ -376,7 +375,7 @@ Each line names a trap and the code whose comments tell it in full. Read those c
 
 ### Media and bundled programs
 
-- **Clips come through Rust**: a clip response goes to a file with `dez.native/downloadAppFile`, not through `dez.http/stream` (the exception: the audio of a chat answer, `chatAudio.ts`).
+- **Clips come through the V backend**: a clip response goes to a file with `dez.native/downloadAppFile`, not through `dez.http/stream` (the exception: the audio of a chat answer, `chatAudio.ts`).
 - **Local clips play from a blob URL with a type that WebKit knows**: WebKitGTK loads no media from the asset protocol; macOS reads the blob's type (`MediaPlayer.vue`, `clipPlayType`).
 - **A local video that WebKit cannot play plays from a copy of the bundled ffmpeg** (Dez's PNG-in-MOV clips on macOS), in memory only; the facts, the menu, and the trash keep the clip's own file (`dez.controller/media/playCopy`, `MediaPlayer.vue`).
 - **A new editor state makes new players**: a tab switch or a compaction stops a clip that plays; the end of a reply does not (`view/editor/media.ts`).
@@ -385,45 +384,45 @@ Each line names a trap and the code whose comments tell it in full. Read those c
 - **A clip or an image that is not drawn has the height of a drawn one** (`fallbackPlayerHeight`, `view/editor/media.ts`; `ImageWidget.estimatedHeight`), so CodeMirror draws only the ones near the view. The numbers of the player height are in `cmEditor.ts` (`MEDIA_BAR_HEIGHT_PX` and the constants after it) and in the CSS of `MediaPlayer.vue`: change both.
 - **A clip's volume is what its controls set, not what its element reads back**: WebKitGTK reads back the sound server's late reports (`followClipVolume`, `view/media/clipVolume.ts`).
 - **A fullscreen player or app hides Dez's layers**: code that shows a prompt or a toast for one calls `leaveFullscreen` first (`view/fullscreen.ts`).
-- **File drops differ by platform**: Tauri's native drop on Linux, HTML5 drops on macOS (`dez.controller/images/watchFileDrops`, `droppedFilePaths`); a drop copies or links its file.
-- **A bundled tool gets copies, never links**, into its run folder or one private subfolder of it (`fonts/<file>`); a `/work/` input or font of `video ffmpeg` is a copy too. Rust does not check the arguments of ffmpeg and ffprobe: the caller keeps every path outside the run folder out of them. Rust builds the command line of Deno itself (`src-tauri/src/bundled_tools.rs`).
-- **The argument rule of the `video` tool is string checks; the OS rule guards the files, and the ffmpeg build has no network code** (`src/model/tools/videoTool.ts`, `src-tauri/src/confinement.rs`): keep all three.
+- **File drops differ by platform**: native drop on Linux, HTML5 drops on macOS (`dez.controller/images/watchFileDrops`, `droppedFilePaths`); a drop copies or links its file.
+- **A bundled tool gets copies, never links**, into its run folder or one private subfolder of it (`fonts/<file>`); a `/work/` input or font of `video ffmpeg` is a copy too. V does not check the arguments of ffmpeg and ffprobe: the caller keeps every path outside the run folder out of them. V builds the command line of Deno itself (`src-vulpi/bundled_tools.v`).
+- **The argument rule of the `video` tool is string checks; the OS rule guards the files, and the ffmpeg build has no network code** (`src/model/tools/videoTool.ts`, `src-vulpi/confinement.v`): keep all three.
 - **After `scripts/update-ffmpeg.js`**, check `REFUSED_PROTOCOLS` and `REFUSED_DEVICES` (`src/model/tools/videoTool.ts`) against the new ffmpeg, that its `-buildconf` still has `--disable-network`, the demuxers that read names from a file's text (`src/model/tools/videoTextFiles.ts`), and whether its x86 bug that `frameCompareArgs` (`src/model/tools/clipAnalysis.ts`) works around is fixed.
-- **Deno runs the code of a model behind two guards: the OS rule and Deno's own permissions** (`DENO_RULES`, `src-tauri/src/bundled_tools.rs`; `confinement.rs`). Keep both, and keep its flags and its environment in Rust: only the OS rule holds an `import` in the folders of a run, and one variable of the environment turns the flags off. Deno does not run where the OS cannot confine it. Every Deno run gets Deno's read flag of the libraries and the fonts. A `js_eval` run, and a run of an app whose manifest asks, also get skia-canvas (`run_places`): its native code opens files with no check of Deno, so the OS rule is its only guard.
-- **Dez follows no link in a place that programs own** (the cache root, `apps/`, and `work/`; `is_program_owned`, `src-tauri/src/persistence.rs`): Dez's own file code is not confined.
+- **Deno runs the code of a model behind two guards: the OS rule and Deno's own permissions** (`DENO_RULES`, `src-vulpi/bundled_tools.v`; `confinement.v`). Keep both, and keep its flags and its environment in V: only the OS rule holds an `import` in the folders of a run, and one variable of the environment turns the flags off. Deno does not run where the OS cannot confine it. Every Deno run gets Deno's read flag of the libraries and the fonts. A `js_eval` run, and a run of an app whose manifest asks, also get skia-canvas (`run_places`): its native code opens files with no check of Deno, so the OS rule is its only guard.
+- **Dez follows no link in a place that programs own** (the cache root, `apps/`, and `work/`; `is_program_owned`, `src-vulpi/persistence.v`): Dez's own file code is not confined.
 - **Each text of a Deno run goes through `textForModel` as a whole, before any cut** (`src/model/tools/jsEval.ts`): it hides the paths of the computer.
-- **After `scripts/update-deno.js`**, run the two sandbox audits: `tests/e2e/js-eval-sandbox.e2e.ts`, and the Rust tests of the OS rule (`mod runs`, `src-tauri/src/bundled_tools.rs`).
+- **After `scripts/update-deno.js`**, run the two sandbox audits: `tests/e2e/js-eval-sandbox.e2e.ts`, and the V tests of the OS rule (`src-vulpi/bundled_tools_test.v`).
 
 ### App, build, and tools
 
-- **The asset protocol reads every file** (`assetProtocol` in `tauri.conf.json`), so the webview must never load remote code.
-- **CSP disabled**: `"csp": null` in `tauri.conf.json` on purpose during development.
-- **An app frame loads only from `dezapp://`**, never from the asset protocol, in an `<iframe sandbox="allow-scripts">`. Its guards are in `src-tauri/src/app_frames.rs`; the audit `tests/e2e/app-frames.e2e.ts` must pass after an update of WebKit, wry, or Tauri.
+- **The asset protocol reads granted asset files** (`register_dez_schemes` in `src-vulpi/app_frames.v`), so the webview must never load remote code.
+- **CSP**: `vulpi.config.json` and `vulpi.capabilities.json` enforce a strict CSP (`default-src 'self'`, `script-src 'self'`, `frame-src dezapp:`, `connect-src 'self' asset:`, `object-src 'none'`, `frame-ancestors 'none'`).
+- **An app frame loads only from `dezapp://`**, never from the asset protocol, in an `<iframe sandbox="allow-scripts">`. Its guards are in `src-vulpi/app_frames.v`; the audit `tests/e2e/app-frames.e2e.ts` must pass after an update of WebKit or Vulpi.
 - **An app is one page**: a frame that loads a second time, or whose page is not the page of its app (a reload, a link), is closed (`src/view/apps/appFrame.ts`).
-- **`~dez.js` and `~libs` are reserved names** of the app scheme: no file of an app can have them (`src-tauri/src/app_frames.rs`).
+- **`~dez.js` and `~libs` are reserved names** of the app scheme: no file of an app can have them (`src-vulpi/app_frames.v`).
 - **The page of an app runs on the thread of Dez's page**: a page that never yields stops Dez, and no time limit of Dez ends it (`src/view/apps/hiddenAppFrame.ts`). So a shown app starts only on a click (`src/view/editor/apps.ts`).
 - **The page of an app has no origin**: WebKit hides the errors of a script file that the page loads without `crossorigin` (`UI_OWN_SCRIPT_TAG`, `src/model/tools/appTemplates.ts`).
 - **Dez trusts nothing of the page of an app**: the page gets the two asset calls of the frame bridge and no Dez tool (`src/model/tools/appBridge.ts`), and a shown app saves only into the message that the user writes, while the user works in the app (`saveProblem`, `src/view/editor/apps.ts`; `SAVE_NEEDS_USER_TEXT`).
 - **`src/model/tools/appBridge.ts` imports no other module of the apps**: `appsTool.ts`, `appTemplates.ts`, and `appInvoke.ts` import it.
 - **`apps grep` matches in a Web Worker** (`grepInWorker`, `src/controller/appsTool.ts`): keep the `new Worker(new URL(…))` call in the one form that Vite bundles, and keep `src/model/tools/grepMatch.ts` a leaf module. WebKit gives up on a match that backtracks too much, with no error (`GREP_SLOW_LINE_MS`, `grepMatch.ts`).
-- **Linux needs WebKitGTK 2.42 or newer**, to build and to run (`src-tauri/Cargo.toml`, `app_frames.rs`).
-- **Tauri capabilities**: a new plugin or core command needs a permission in `src-tauri/capabilities/default.json`; app commands registered in `lib.rs` need none.
+- **Linux needs WebKitGTK 2.46 or newer**, to build and to run (`src-vulpi/app_frames.v` and Vulpi).
+- **Vulpi capabilities**: a new plugin or core command needs an explicit allow entry in `vulpi.capabilities.json` (and registration in `src-vulpi/main.v` / `src-vulpi/commands.v`).
 - **Copilot auth differs**: device flow commands, not the API-key commands.
 - **The window starts hidden**: `dez.controller/window/restore` shows it, so a frontend failure before init shows no window; read the Vite output.
 - **Saved window position units differ by platform**: logical points on macOS, physical px elsewhere (`src/controller/window.ts`).
-- **Wayland windows have no place**: GTK's Wayland backend cannot read or set the window position (`src/controller/window.ts`). The AppImage is on Wayland too in a Wayland session: its GTK hook does not force X11 (tauri-bundler 2.10 or newer).
+- **Wayland windows have no place**: GTK's Wayland backend cannot read or set the window position (`src/controller/window.ts`). The AppImage is on Wayland too in a Wayland session.
 - **Long lists draw only the rows in view** (`virtua`; `ModelPicker.vue`, the kept assets list `AssetList.vue`): a far row has no DOM, and a far kept clip has no player unless it plays.
 - **`dez.model/tabs/list` copies every section of every tab**: no view reads it. The tab bar reads `dez.model/tabs/summaries`, which reads no section, so a token of a stream does not draw the bar again.
 - **Vite port is fixed**: `1420` with `strictPort: true`.
-- **`@tauri-apps/plugin-store` is unused**: app files use Dez's own Rust file I/O.
+- **App files use Dez's own V persistence I/O** (`src-vulpi/persistence.v`).
 - **Secrets wrapper is not a vault**: `src/utils/secret.ts`; never log provider headers, native HTTP payloads, or diagnostics without sanitization.
-- **Sounds and the fonts are in Git LFS**: clone with LFS (`git lfs pull`). A pointer file in place of a sound builds with no error; one in place of a font stops the build.
-- **The bundled programs are not in Git**, nor the native `skia.node` of skia-canvas: a new clone has none until `scripts/fetch-programs.js` runs. `build.rs` downloads nothing; it stops the build when a program or a file of a library is missing or is not the file that `binaries/manifest.json` or `libs/manifest.json` pins.
-- **The shipped libraries are pinned file by file** (`src-tauri/libs/manifest.json`, `check_libs` in `build.rs`): a new import of `OWN_LIBRARIES` or a change of `import_map.json` needs `node scripts/update-libs.js`, or the build stops. An edit of a file of dez-media or of a `SKILL.md` does not.
-- **Wanim is patched when it is vendored** (`scripts/wanim-patches.js`): never edit `src-tauri/libs/wanim/` by hand. Change a patch, then run `node scripts/update-libs.js`; a patch whose anchor text is gone stops it.
-- **tauri-build puts the bundled programs next to a debug build**: keep it at 2.7 or newer (`src-tauri/Cargo.toml`).
-- **A signed macOS build signs the bundled programs again**, with the hardened runtime and the one entitlements file of the app (`src-tauri/Entitlements.plist`): Deno needs `allow-jit` there, and `disable-library-validation` to load `skia.node` (not yet tested on macOS). A build with no signing identity (`cargo`, `tauri dev`) does not show it (`docs/PACKAGING.md`).
-- **Apple has not notarized Dez**: the "Allow Dez" step of the DMG lets the app open (`docs/PACKAGING.md`). The background art, the icon places of `settings.py`, `README.txt` (`src-tauri/dmg/`), and `.github/release-notes-template.md` tell the same steps: keep them in agreement. A macOS app with only the linker's signature is "damaged" for macOS, so `bundle.macOS.signingIdentity` stays `-`.
+- **Sounds and the fonts are in Git LFS**: clone with LFS (`git lfs pull`). A pointer file in place of a sound builds with no error; one in place of a font stops `scripts/check-shipped-files.js` and `manifest_check_test.v`.
+- **The bundled programs are not in Git**, nor the native `skia.node` of skia-canvas: a new clone has none until `scripts/fetch-programs.js` runs. `scripts/check-shipped-files.js` and `src-vulpi/manifest_check.v` fail closed when a pinned file is missing or tampered.
+- **The shipped libraries are pinned file by file** (`src-vulpi/libs/manifest.json`): a new import of `OWN_LIBRARIES` or a change of `import_map.json` needs `node scripts/update-libs.js`, or manifest verification fails. An edit of a file of dez-media or of a `SKILL.md` does not.
+- **Wanim is patched when it is vendored** (`scripts/wanim-patches.js`): never edit `src-vulpi/libs/wanim/` by hand. Change a patch, then run `node scripts/update-libs.js`; a patch whose anchor text is gone stops it.
+- **`scripts/stage-vulpi-debug.js` puts the bundled programs and resources next to a debug build** (`target/debug`).
+- **A signed macOS build signs inside-out**, with the hardened runtime (`--options runtime`) and `src-vulpi/DenoEntitlements.plist` applied ONLY to `dez-deno` (`scripts/build-macos-app.js`): Deno needs `allow-jit`, and `disable-library-validation` to load `skia.node`.
+- **Apple has not notarized Dez**: the "Allow Dez" step of the DMG lets the app open (`docs/PACKAGING.md`). The background art, the icon places of `settings.py`, `README.txt` (`src-vulpi/dmg/`), and `.github/release-notes-template.md` tell the same steps: keep them in agreement. A macOS app with only the linker's signature is "damaged" for macOS, so `bundle.codesign_identity` stays `-`.
 - When using the `agentic_fetch` tool:
   - If searching the web, *ALWAYS* tell the tool to never use local tools like Grep, and only search the web
   - If searching local folders, *ALWAYS* tell the tool to restrict its searches to this folder only and to never search outside of it
@@ -435,8 +434,8 @@ Each line names a trap and the code whose comments tell it in full. Read those c
 - TypeScript is strict with `noUnusedLocals` / `noUnusedParameters`; unused imports or parameters break `npm run build`.
 - In `src/`, imports omit semicolons and use single quotes; config files keep their double quotes. Match the surrounding file.
 - Frontend ids come from `crypto.randomUUID()`.
-- Rust uses `thiserror` for error types.
-- Rust/TypeScript JSON names are mapped by hand, often with per-field `#[serde(rename = "camelCase")]`; check each struct before changing payloads.
+- V uses `return error('...')` for recoverable errors and `v fmt -verify src-vulpi`.
+- V/TypeScript JSON names are mapped explicitly in `src-vulpi/commands.v`; check each handler before changing payloads.
 - Styling uses component-scoped CSS or CodeMirror theme rules in `cmEditor.ts`; global theme variables are in `src/view/app/App.vue`. No CSS framework.
 - Theme is `data-theme` on `<html>` with a `prefers-color-scheme` fallback.
 
@@ -460,15 +459,15 @@ Brief comments are encouraged above functions that do anything non-trivial expla
 
 ## Testing approach
 
-- Unit tests: Vitest with colocated `*.test.ts` files; `npm test` also runs `scripts/*.test.js`. Rust unit tests are in the `src-tauri/src/*.rs` files.
+- Unit tests: Vitest with colocated `*.test.ts` files (`npm test`); Node built-in test runner for `scripts/*.test.js` (`node --test scripts/*.test.js`). V unit tests are in `src-vulpi/*_test.v`.
 - Shared unit test helpers are in a `testing.ts` module next to their tests; never copy one into a test file.
 - An editor field that keeps values from state to state has a test that compares its value after a list of edits with that of a new state of the same doc (`applyEdits`, `sameAsNewState`, `conversationEdits`, `longConversation`; `src/view/editor/testing.ts`).
 - Unit tests of the shipped JavaScript: `tests/dez-media/` checks dez-media against what NumPy gives (`numpy.json`; run `numpyOracle.py` again after a change of an input), `tests/builtin-apps/` runs the built-in apps with the `dez` object of `testing.ts`, and `tests/wanim/` checks the text of the patched Wanim. `npm run build` type-checks the three, and the files of dez-media and of the built-in apps.
 - A module that the editor modules import must not register a selector that a unit test of them registers as a stub: SBP keeps the first registration, and the test hangs (`src/view/confirm/request.ts`).
 - Run `npm run build` at the end of a task step with frontend changes (it type-checks), not after every edit.
 - Run `npm test` after frontend logic changes.
-- Run `cd src-tauri && cargo check` after significant Rust changes, and `cargo test` when touching Rust logic with tests.
-- CI runs only `typecheck:e2e` and `test:e2e` (`.github/workflows/e2e.yml`): no unit test and no Rust test runs there.
+- Run `v -cc gcc test src-vulpi` (or `-cc clang` on macOS) and `VJOBS=1 node scripts/vulpi.js check .` after changing `src-vulpi/` logic.
+- CI runs `check` (`vulpi check .`, shipped manifest checks, `npm test`) and 6 E2E shards in `.github/workflows/e2e.yml`, plus cross-platform build and V unit tests on Ubuntu, macOS, and Windows in `.github/workflows/build.yml`.
 - Run `npm run test:e2e` after UI behavior changes covered by `tests/e2e/`. It runs the existing debug binary: rebuild first (`tests/e2e/harness/app.ts`).
 - Run `npm run typecheck:e2e` after changing the e2e harness or specs.
 - No test may call a real provider or run a paid generation: media specs use mock servers only (`tests/e2e/harness/mockServer.ts`, `media.ts`).
@@ -484,7 +483,7 @@ Brief comments are encouraged above functions that do anything non-trivial expla
 - E2E end of a reply: `tests/e2e/reply-end.e2e.ts` (a clip that plays goes on in the same player; the undo history starts anew). The unit tests of the update compare its state with a new state of the same sections (`src/view/editor/streamEnd.test.ts`).
 - E2E many assets: `tests/e2e/many-assets.e2e.ts` opens a conversation with many clips and images (how many are drawn, the heights of the ones that are not, the load of a clip near the view). CodeMirror draws only the lines near the view, and a player far from it has no source: a spec brings an asset into view before it reads it (`scrollEditorBy`, `tests/e2e/harness/thread.ts`).
 - E2E kept assets filters: `tests/e2e/kept-assets-filter.e2e.ts` (the filter bar of the assets chip of a compaction: the type, the length slider with real thumb drags and the real ffprobe, Made by, Find, Clear, and the jump of a mention).
-- E2E bundled tools: the specs run the real ffmpeg, ffprobe, and Deno of the debug build (`tests/e2e/bundled-tools.e2e.ts`, `tests/e2e/video-tool.e2e.ts`, `tests/e2e/js-eval.e2e.ts`, and the sandbox audit of Deno, `tests/e2e/js-eval-sandbox.e2e.ts`). The audit of the OS rule alone is Rust tests (`mod runs`, `src-tauri/src/bundled_tools.rs`). A spec reads the files that the app made with the same ffmpeg and ffprobe (`tests/e2e/harness/programs.ts`).
+- E2E bundled tools: the specs run the real ffmpeg, ffprobe, and Deno of the debug build (`tests/e2e/bundled-tools.e2e.ts`, `tests/e2e/video-tool.e2e.ts`, `tests/e2e/js-eval.e2e.ts`, and the sandbox audit of Deno, `tests/e2e/js-eval-sandbox.e2e.ts`). The audit of the OS rule alone is in V tests (`src-vulpi/bundled_tools_test.v`). A spec reads the files that the app made with the same ffmpeg and ffprobe (`tests/e2e/harness/programs.ts`).
 - E2E `apps` tool: `tests/e2e/apps-tool.e2e.ts` runs the file subcommands on the real file commands of the backend, with links in the folder of an app, and `show`; `tests/e2e/apps-invoke.e2e.ts` runs script apps in the real Deno (with the built-in apps, skia-canvas, a scene of Wanim, and decoded inputs) and UI apps in the hidden frame. The unit tests use the in-memory files of `fakeAppFiles` (`src/controller/testing.ts`).
 - E2E scenes of Wanim against Manim: `tests/e2e/explainer-frames.e2e.ts` renders JavaScript ports of two Manim CE scenes (`tests/e2e/fixtures/explainer/`) and compares chosen frames with frames of Manim.
 - E2E app frames: `tests/e2e/app-frames.e2e.ts` is the audit of the guards of the app frames: pages that try to get out, a server that counts what reaches it, and the controls in Dez's own page (`tests/e2e/harness/appFrames.ts`).
@@ -493,4 +492,4 @@ Brief comments are encouraged above functions that do anything non-trivial expla
 - E2E specs that open a URL call `stopOpenUrl` (`tests/e2e/harness/dom.ts`), so no browser opens.
 - **No display server** (every spec fails with `Hook timed out in 120000ms` in `beforeAll`): run under headless `kwin_wayland`; the recipe is in `vitest.e2e.config.ts`.
 - **CI draws with software GL** (Xvfb), so a new page can take a second to draw: read CodeMirror's layout after a frame (`misplacedLines`). `LIBGL_ALWAYS_SOFTWARE=1` gives the same slow frames locally.
-- For UI changes beyond unit-testable logic, also check by hand with `npm run tauri dev`.
+- For UI changes beyond unit-testable logic, also check by hand with `npm run vulpi -- dev`.

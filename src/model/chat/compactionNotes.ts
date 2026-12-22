@@ -698,8 +698,8 @@ export const CUT_ID_LABEL_AT_END = new RegExp(`\\s*\\[(?:image|video|audio|font)
  *  font tag, and an app tag are lines of Dez, which end the code before
  *  them (codeRanges.ts). With their labels in first, an image after a
  *  fence that a reply left open would read as code, with its path. */
-export function withAssetLabels(text: string, rule: LinkedPathRule, labels: AssetLabels = {}): string {
-  const tagsLabeled = labelFontTags(labelMediaTags(labelImageReferences(text, rule, labels.image), rule, labels.clip), rule, labels.font)
+export function withAssetLabels(text: string, rule: LinkedPathRule, labels: AssetLabels = {}, appDir?: string | null): string {
+  const tagsLabeled = labelFontTags(labelMediaTags(labelImageReferences(text, rule, labels.image, appDir), rule, labels.clip), rule, labels.font)
   return labelAppTags(tagsLabeled, rule, labels.app)
 }
 
@@ -716,8 +716,8 @@ export function withAssetLabels(text: string, rule: LinkedPathRule, labels: Asse
  *  The labels go in first, while the text of the model still has its
  *  escape: with the escape removed first, a tag that a model wrote would
  *  read as a tag of Dez. */
-export function compactionNotesForPeople(notes: string, rule: LinkedPathRule): string {
-  const labeled = (text: string) => withAssetLabels(text, rule, ASSET_ID_LABELS)
+export function compactionNotesForPeople(notes: string, rule: LinkedPathRule, appDir?: string | null): string {
+  const labeled = (text: string) => withAssetLabels(text, rule, ASSET_ID_LABELS, appDir)
   const pieces: string[] = []
   let from = 0
   for (const part of notesMessageParts(notes)) {
@@ -742,10 +742,10 @@ export function compactionNotesForPeople(notes: string, rule: LinkedPathRule): s
  *  section, and their model text has no escape any more, so a pass of a
  *  section (tool blocks, media tags) would read a tag that a model quoted
  *  as a tag of Dez. */
-export function compactionTextForPeople(text: string, index: number, role: Role, sectionText: (text: string) => string): string {
+export function compactionTextForPeople(text: string, index: number, role: Role, sectionText: (text: string) => string, appDir?: string | null): string {
   const block = index === 0 && role === 'agent' ? readCompactionBlock(text) : null
   if (!block) return sectionText(text)
-  return [compactionNotesForPeople(block.notes, blockLinkedRule(block)), sectionText(text.slice(block.textFrom))].filter((part) => part.trim() !== '').join('\n\n')
+  return [compactionNotesForPeople(block.notes, blockLinkedRule(block), appDir), sectionText(text.slice(block.textFrom))].filter((part) => part.trim() !== '').join('\n\n')
 }
 
 /** The notes for the two chips of a compaction, each for people
@@ -754,14 +754,14 @@ export function compactionTextForPeople(text: string, index: number, role: Role,
  *  line, in its order, with the headings and the message parts.
  *  The assets part is the last one with its heading, as the readers of
  *  the lines of Dez take it (`partLines`). */
-export function compactionNotesParts(notes: string, rule: LinkedPathRule): { assets: string, summary: string } {
+export function compactionNotesParts(notes: string, rule: LinkedPathRule, appDir?: string | null): { assets: string, summary: string } {
   const { lines, inMessage } = scanMessages(notes)
   const start = lines.findLastIndex((line, index) => !inMessage[index] && line === ASSETS_HEADING)
-  if (start < 0) return { assets: '', summary: compactionNotesForPeople(notes, rule).trim() }
+  if (start < 0) return { assets: '', summary: compactionNotesForPeople(notes, rule, appDir).trim() }
   const next = lines.findIndex((line, index) => index > start && !inMessage[index] && line.startsWith('## '))
   const end = next < 0 ? lines.length : next
   return {
-    assets: compactionNotesForPeople(lines.slice(start + 1, end).join('\n'), rule).trim(),
-    summary: compactionNotesForPeople([...lines.slice(0, start), ...lines.slice(end)].join('\n'), rule).trim(),
+    assets: compactionNotesForPeople(lines.slice(start + 1, end).join('\n'), rule, appDir).trim(),
+    summary: compactionNotesForPeople([...lines.slice(0, start), ...lines.slice(end)].join('\n'), rule, appDir).trim(),
   }
 }

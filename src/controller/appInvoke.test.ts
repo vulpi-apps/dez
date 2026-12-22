@@ -184,7 +184,7 @@ function runDescription(folder: string): Record<string, unknown> {
 // The checked call of the script app `notes`: with the call's own decode,
 // as no manifest gives one, and with no native library.
 function invoke(parameters: Record<string, unknown> = {}, sections = CONVERSATION): CheckedInvokeCall {
-  const call = invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), sections)
+  const call = invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), sections, APP_DIR)
   return { ...call, kind: 'script', decode: call.decode ?? NO_DECODE, nativeCanvas: false }
 }
 
@@ -193,7 +193,7 @@ function runJob(call = invoke(), signal: AbortSignal = running()) {
 }
 
 function uiCall(parameters: Record<string, unknown> = {}, sections = CONVERSATION): CheckedPageCall {
-  const call = invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), sections)
+  const call = invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), sections, APP_DIR)
   return { ...call, kind: 'ui', inputs: pageInputs(call), decode: call.decode ?? NO_DECODE, nativeCanvas: false }
 }
 
@@ -222,7 +222,7 @@ afterEach(() => {
 describe('checkedAppRun', () => {
   // An async function, so that a bad call (`invokeCall`) rejects as the
   // `invoke` runner sees it.
-  const checked = async (parameters: Record<string, unknown> = {}) => checkedAppRun(invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), CONVERSATION))
+  const checked = async (parameters: Record<string, unknown> = {}) => checkedAppRun(invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), CONVERSATION, APP_DIR))
 
   it('gives the run of a script app that has its main file', async () => {
     fakeAppFiles(appFiles('notes', { 'main.ts': MAIN }))
@@ -245,7 +245,7 @@ describe('checkedAppRun', () => {
   })
 
   it('refuses a font input of a UI app, and gives it to a script app', async () => {
-    const call = invokeCall(appsArgs('invoke', { name: 'notes', inputs: '@a @g' }), FONT_CONVERSATION)
+    const call = invokeCall(appsArgs('invoke', { name: 'notes', inputs: '@a @g' }), FONT_CONVERSATION, APP_DIR)
     fakeAppFiles(appFiles('notes', { 'index.html': '<!doctype html>\n' }, 'ui'))
 
     const refusal = await refusalOf(checkedAppRun(call))

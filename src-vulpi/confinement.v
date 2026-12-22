@@ -23,15 +23,21 @@ pub:
 }
 
 pub fn system_runtime_read_paths() []string {
+	mut candidates := []string{}
 	$if linux {
-		return ['/usr/lib', '/usr/lib64', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/localtime',
+		candidates = ['/usr/lib', '/usr/lib64', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/localtime',
 			'/usr/share/zoneinfo', '/dev/null', '/dev/urandom']
 	} $else $if macos {
-		return ['/usr/lib', '/System/Library', '/Library/Frameworks', '/private/var/db/timezone',
+		candidates = ['/usr/lib', '/System/Library', '/Library/Frameworks', '/private/var/db/timezone',
 			'/dev/null', '/dev/urandom']
-	} $else {
-		return []string{}
 	}
+	mut existing := []string{}
+	for p in candidates {
+		if os.exists(p) {
+			existing << p
+		}
+	}
+	return existing
 }
 
 pub fn build_confinement_policy(cfg ToolConfinementConfig) confinement.ConfinementPolicy {

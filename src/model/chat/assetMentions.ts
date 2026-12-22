@@ -49,7 +49,7 @@ type TagPiece = Extract<AssetTextPiece, { tag: unknown }>
  *  code is a part of its code piece. Mentions count only in a gap: the
  *  path and the metadata of a reference, the attributes of a tag, and code
  *  can hold an `@`. */
-export function assetTextPieces(text: string, rule: LinkedPathRule): AssetTextPiece[] {
+export function assetTextPieces(text: string, rule: LinkedPathRule, appDir?: string | null): AssetTextPiece[] {
   const pieces: AssetTextPiece[] = []
   const code = codeRanges(text, rule)
   const add = (kind: 'gap' | 'code', from: number, to: number) => {
@@ -73,7 +73,7 @@ export function assetTextPieces(text: string, rule: LinkedPathRule): AssetTextPi
   // The text between two tags: its references, and the runs around them.
   const addText = (from: number, to: number) => {
     let end = from
-    for (const reference of findImageReferences(text.slice(from, to), rule, { inCode: true })) {
+    for (const reference of findImageReferences(text.slice(from, to), rule, { inCode: true, appDir })) {
       if (inCode(code, from + reference.from)) continue
       addRun(end, from + reference.from)
       end = from + reference.to
@@ -149,6 +149,7 @@ interface SectionFacts {
   /** Whether the section was read as the first one of its conversation:
    *  only there can it be the compaction section (`linkedRuleParts`). */
   first: boolean
+  appDir: string | null | undefined
   parts: readonly LinkedRulePart[]
   /** The ids of its images. */
   imageIds: readonly string[]
@@ -169,17 +170,18 @@ const factsBySection = new WeakMap<MentionSection, SectionFacts>()
 // The facts of `section`, section `index` of a conversation: read one time
 // for a section object, and again only when the object comes at the other
 // kind of place (first, or not first).
-function sectionFacts(section: MentionSection, index: number): SectionFacts {
+function sectionFacts(section: MentionSection, index: number, appDir?: string | null): SectionFacts {
   const first = index === 0
   const kept = factsBySection.get(section)
-  if (kept?.first === first) return kept
+  if (kept?.first === first && kept.appDir === appDir) return kept
   const parts = linkedRuleParts(section.role, section.text, index)
   const imageIds: string[] = []
-  for (const { id } of partsImageReferences(parts)) {
+  for (const { id } of partsImageReferences(parts, appDir)) {
     if (id !== null) imageIds.push(id)
   }
   const facts: SectionFacts = {
     first,
+    appDir,
     parts,
     imageIds,
     clips: partsMediaTags(parts).map(({ tag }) => [tag.id, tag.kind]),
@@ -190,10 +192,10 @@ function sectionFacts(section: MentionSection, index: number): SectionFacts {
   return facts
 }
 
-function gapMentions(parts: readonly LinkedRulePart[]): GapMention[] {
+function gapMentions(parts: readonly LinkedRulePart[], appDir?: string | null): GapMention[] {
   const words: GapMention[] = []
   for (const part of parts) {
-    for (const piece of assetTextPieces(part.text, part.rule)) {
+    for (const piece of assetTextPieces(part.text, part.rule, appDir)) {
       if (piece.kind !== 'gap') continue
       const gap = part.text.slice(piece.from, piece.to)
       const gapFrom = part.from + piece.from
@@ -231,17 +233,17 @@ function gapMentions(parts: readonly LinkedRulePart[]): GapMention[] {
  *  of that section before (`MentionSection`). The rest is one pass over
  *  the kept ids and words, as an asset names the mentions of each section
  *  after its own. */
-export function namedMentions(sections: readonly MentionSection[]): Array<readonly NamedMention[]> {
+export function namedMentions(sections: readonly MentionSection[], appDir?: string | null): Array<readonly NamedMention[]> {
   const imageIds = new Set<string>()
   const clipKinds = new Map<string, MediaTagKind>()
   const fontIds = new Set<string>()
   return sections.map((section, index) => {
-    const facts = sectionFacts(section, index)
+    const facts = sectionFacts(section, index, appDir)
     for (const id of facts.imageIds) imageIds.add(id)
     for (const [id, kind] of facts.clips) clipKinds.set(id, kind)
     for (const id of facts.fontIds) fontIds.add(id)
     if (imageIds.size === 0 && clipKinds.size === 0 && fontIds.size === 0) return NO_MENTIONS
-    const words = facts.words ??= gapMentions(facts.parts)
+    const words = facts.words ??= gapMentions(facts.parts, appDir)
     if (words.length === 0) return NO_MENTIONS
 
     const mentions: NamedMention[] = []

@@ -65,7 +65,7 @@ function parseArgs(argv) {
     format: '',
     artifact: '',
     expectedVersion: '',
-    expectedBundleId: 'com.dez.app',
+    expectedBundleId: 'com.taoeffect.dez',
     expectedArch: '',
     requireSidecars: null
   };
@@ -345,6 +345,18 @@ function verifyMacosApp(failures, appPath, opts) {
     const cs = spawnSync('codesign', ['--verify', '--deep', '--strict', appPath], { encoding: 'utf8' });
     if (cs.error || cs.status !== 0) {
       failures.push(`codesign --verify --deep --strict failed: ${cs.error?.message || cs.stderr}`);
+    }
+    const mainEnt = spawnSync('codesign', ['-d', '--entitlements', ':-', join(macosDir, 'dez')], { encoding: 'utf8' });
+    const mainEntText = `${mainEnt.stdout || ''}${mainEnt.stderr || ''}`;
+    if (mainEntText.includes('com.apple.security.cs.disable-library-validation')) {
+      failures.push('Main dez executable must not carry disable-library-validation entitlement');
+    }
+    if (opts.requireSidecars) {
+      const denoEnt = spawnSync('codesign', ['-d', '--entitlements', ':-', join(macosDir, 'dez-deno')], { encoding: 'utf8' });
+      const denoEntText = `${denoEnt.stdout || ''}${denoEnt.stderr || ''}`;
+      if (!denoEntText.includes('com.apple.security.cs.disable-library-validation')) {
+        failures.push('Sidecar dez-deno must carry DenoEntitlements.plist disable-library-validation entitlement');
+      }
     }
   }
 

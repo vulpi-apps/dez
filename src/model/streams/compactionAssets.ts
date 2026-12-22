@@ -78,7 +78,7 @@ export interface CompactionScope {
  *  section came after it. The final reply is the first non-empty section
  *  before that user section when it is an agent section, or the reply part
  *  of the notes before while their final part stays the final message. */
-export function compactionScope(sections: readonly Section[], replySectionId: string): CompactionScope {
+export function compactionScope(sections: readonly Section[], replySectionId: string, appDir?: string | null): CompactionScope {
   const found = sections.findIndex((section) => section.id === replySectionId)
   const reply = found < 0 ? null : found
   const messagesEnd = reply ?? sections.length
@@ -93,7 +93,7 @@ export function compactionScope(sections: readonly Section[], replySectionId: st
       reply,
       end,
       final: { section: index, text, from: 0, to: text.length, rule: 'user' },
-      finalReply: replyBefore(sections, index),
+      finalReply: replyBefore(sections, index, appDir),
     }
   }
   // With no user section before the reply, carry forward the last message
@@ -118,10 +118,10 @@ export function compactionScope(sections: readonly Section[], replySectionId: st
 // The text of the reply right before the user section `index`
 // (`finalReplyText`): the first section before it that is not empty, when
 // that is an agent section; null for none.
-function replyBefore(sections: readonly Section[], index: number): string | null {
+function replyBefore(sections: readonly Section[], index: number, appDir?: string | null): string | null {
   let at = index - 1
   while (at >= 0 && sectionIsEmpty(sections[at])) at--
-  return at >= 0 && sections[at].role === 'agent' ? finalReplyText(sections, at) : null
+  return at >= 0 && sections[at].role === 'agent' ? finalReplyText(sections, at, appDir) : null
 }
 
 /** The text of the reply of section `index` of `sections` as the user saw
@@ -143,13 +143,13 @@ function replyBefore(sections: readonly Section[], index: number): string | null
  *  The rule of the user does not end code at a `<dez:` line, as the rule
  *  of a reply does. So a tag of Dez after a fence that the reply left open
  *  stays as text, and the notes quote it in code. */
-function finalReplyText(sections: readonly Section[], index: number): string | null {
+function finalReplyText(sections: readonly Section[], index: number, appDir?: string | null): string | null {
   const chipSections = sections.slice(0, index + 1).map((section, at) => {
     const { text } = sectionTextParts(section, at)
     return { role: section.role, text, blocks: section.role === 'agent' ? findToolBlocks(text) : [] }
   })
-  const text = withoutToolBlocks(withoutAssetLines(chipSections[index].text, findHiddenAssets(chipSections)[index]))
-  const shown = assetTextPieces(text, 'user').map((piece) => {
+  const text = withoutToolBlocks(withoutAssetLines(chipSections[index].text, findHiddenAssets(chipSections, appDir)[index]))
+  const shown = assetTextPieces(text, 'user', appDir).map((piece) => {
     switch (piece.kind) {
       case 'media':
       case 'font': return `@${piece.tag.id}`
@@ -157,7 +157,7 @@ function finalReplyText(sections: readonly Section[], index: number): string | n
       case 'codeTag':
       case 'codeFont': return text.slice(piece.tag.from, piece.tag.to)
       case 'reference': {
-        const id = findImageReferences(text.slice(piece.from, piece.to), 'user')[0]?.id ?? null
+        const id = findImageReferences(text.slice(piece.from, piece.to), 'user', { appDir })[0]?.id ?? null
         return id === null ? IMAGE_LABEL : `@${id}`
       }
       default: return text.slice(piece.from, piece.to)

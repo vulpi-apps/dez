@@ -264,11 +264,11 @@ export interface ConversationImage {
  *  as for an `@id` mention (`sectionsToStreamMessages`). Throws for an id
  *  that names a clip or nothing; the text tells the model the ids of the
  *  images that it can name. */
-export function imageOf(sections: readonly Section[], id: string): ConversationImage {
+export function imageOf(sections: readonly Section[], id: string, appDir: string | null): ConversationImage {
   // A later reference with an id replaces an earlier one, and keeps the
   // place of the first one in the list of the error text.
   const images = new Map<string, ConversationImage>()
-  for (const reference of sections.flatMap((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index)))) {
+  for (const reference of sections.flatMap((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index), appDir))) {
     const mediaType = imageMediaType(reference.path)
     if (reference.id !== null && mediaType) images.set(reference.id, { path: reference.path, mediaType })
   }

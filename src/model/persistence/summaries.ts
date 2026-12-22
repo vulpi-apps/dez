@@ -11,9 +11,9 @@ import type { ContentNodeData, ConversationData, ConversationSummary, SectionDat
  *  section gives its notes for people (`compactionTextForPeople`), as the
  *  editor shows chips in its place, and `nodeText` gets only the text after
  *  the block: the notes are no text of a section. */
-export function readableTexts(sections: SectionData[], nodeText: (node: ContentNodeData, role: Role) => string): string[] {
+export function readableTexts(sections: SectionData[], nodeText: (node: ContentNodeData, role: Role) => string, appDir?: string | null): string[] {
   return sections.flatMap(({ nodes, role }, index) => nodes.map((node, nodeIndex) => (nodeIndex === 0 && node.kind === 'text'
-    ? compactionTextForPeople(node.text, index, role, (text) => nodeText({ ...node, text }, role))
+    ? compactionTextForPeople(node.text, index, role, (text) => nodeText({ ...node, text }, role), appDir)
     : nodeText(node, role))))
 }
 
@@ -23,9 +23,9 @@ export function readableTexts(sections: SectionData[], nodeText: (node: ContentN
 // shows as `[audio]` or `[video]`, a font tag as `[font <name>]`, and an
 // app tag as `[app <name>]`. A reference or a tag in Markdown code is text
 // (codeRanges.ts), so it stays as its text, path included.
-function nodePlainText(node: ContentNodeData, role: Role): string {
-  if (node.kind === 'prompt') return labelImageReferences(node.body, role)
-  return withAssetLabels(role === 'agent' ? labelToolBlocks(node.text, ' ') : node.text, role)
+function nodePlainText(node: ContentNodeData, role: Role, appDir?: string | null): string {
+  if (node.kind === 'prompt') return labelImageReferences(node.body, role, undefined, appDir)
+  return withAssetLabels(role === 'agent' ? labelToolBlocks(node.text, ' ') : node.text, role, {}, appDir)
 }
 
 function sectionHasVisibleContent(section: SectionData): boolean {
@@ -59,19 +59,19 @@ export function messageCount(sections: SectionData[]): number {
 // The first message of the user that the notes of `block` keep, with a
 // label in place of each image, clip, font, and app, as a user section
 // gives it (`nodePlainText`); null when the notes keep none.
-function firstNotesMessage(block: CompactionBlock): string | null {
+function firstNotesMessage(block: CompactionBlock, appDir?: string | null): string | null {
   const [first] = notesMessages(block.notes)
-  return first === undefined ? null : withAssetLabels(first.text, blockLinkedRule(block))
+  return first === undefined ? null : withAssetLabels(first.text, blockLinkedRule(block), {}, appDir)
 }
 
 /** The preview on the History row of the conversation `sections`, on one
  *  line, cut to 160 characters. A compacted conversation starts with the
  *  first message of the user that its notes keep, so that its row does not
  *  start with the notes of the model, which come next. */
-export function conversationPreview(sections: SectionData[]): string {
+export function conversationPreview(sections: SectionData[], appDir?: string | null): string {
   const block = conversationBlock(sections)
-  const firstMessage = block === null ? null : firstNotesMessage(block)
-  const texts = readableTexts(sections, nodePlainText)
+  const firstMessage = block === null ? null : firstNotesMessage(block, appDir)
+  const texts = readableTexts(sections, (node, role) => nodePlainText(node, role, appDir), appDir)
   const text = (firstMessage === null ? texts : [firstMessage, ...texts]).join(' ')
   const normalized = text.split(/\s+/).filter(Boolean).join(' ')
   const maxPreviewChars = 160
@@ -84,6 +84,7 @@ export function conversationPreview(sections: SectionData[]): string {
 export function conversationSummary(
   data: ConversationData,
   updatedAt = data.created_at,
+  appDir?: string | null,
 ): ConversationSummary {
   return {
     id: data.id,
@@ -92,7 +93,7 @@ export function conversationSummary(
     updatedAt,
     model: data.activeModel ? cloneModelRef(data.activeModel) : null,
     messageCount: messageCount(data.sections),
-    preview: conversationPreview(data.sections),
+    preview: conversationPreview(data.sections, appDir),
     compactions: data.compactions?.count ?? 0,
   }
 }

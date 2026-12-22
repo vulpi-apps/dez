@@ -1379,6 +1379,7 @@ describe('dez.controller/tools/run', () => {
           modelParameters: {},
           providerSettings: {},
           sections: (sbp('dez.model/tab', tabId) as Tab).sections,
+          appDir: APP_DIR,
         })
       }
 

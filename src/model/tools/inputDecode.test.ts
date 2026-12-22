@@ -22,7 +22,7 @@ const NOT_STARTED = 'Dez started no job.'
 const BOTH: InputDecode = { audio: { rate: 22050 }, frames: { width: 96, height: 54, fps: null } }
 
 function call(parameters: Record<string, unknown> = {}) {
-  return invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), CONVERSATION)
+  return invokeCall(appsArgs('invoke', { name: 'notes', ...parameters }), CONVERSATION, '/home/u/.config/dez')
 }
 
 // The manifest of the app `notes` of `kind` with the field "decode" of

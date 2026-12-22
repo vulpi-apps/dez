@@ -271,3 +271,47 @@ fn test_posix_stat_lstat_cross_platform() {
 	assert st_file2.is_reg
 	assert st_file2.size == u64(payload.len)
 }
+
+fn test_write_private_file_uses_exclusive_temp_name() {
+	$if windows {
+		return
+	}
+	tmp := setup_test_persistence_env('excl')
+	defer { cleanup_test_persistence_env(tmp) }
+
+	app_dir := app_data_dir()!
+	target := os.join_path(app_dir, 'apps', 'demo', 'note.txt')
+	make_private_folder(os.dir(target))!
+
+	// Pre-create a symlink at the next predicted temp sequence number
+	mut st := unsafe { g_tmp_seq }
+	st.mu.@lock()
+	next_seq := st.seq + 1
+	st.mu.unlock()
+	outside := os.join_path(tmp, 'trap.txt')
+	os.write_file(outside, 'keep-me')!
+	trap := os.join_path(os.dir(target), '.${os.getpid()}.${next_seq}.tmp')
+	os.symlink(outside, trap)!
+
+	// write_private_file must skip the occupied name and never overwrite trap target
+	write_private_file(target, 'safe-content'.bytes())!
+	assert os.read_file(target)! == 'safe-content'
+	assert os.read_file(outside)! == 'keep-me'
+}
+
+fn test_load_app_file_text_rejects_invalid_utf8() {
+	tmp := setup_test_persistence_env('utf8')
+	defer { cleanup_test_persistence_env(tmp) }
+
+	// Missing file still returns empty string cleanly.
+	assert load_app_file_text(.app, 'apps/demo/missing.txt')! == ''
+
+	// Invalid UTF-8 bytes must return an error rather than collapsing to empty string.
+	save_app_file_bytes(.app, 'apps/demo/bad_utf8.bin', [u8(0x61), 0xFF, 0xFE])!
+	mut failed := false
+	_ := load_app_file_text(.app, 'apps/demo/bad_utf8.bin') or {
+		failed = true
+		''
+	}
+	assert failed
+}

@@ -19,6 +19,7 @@ import { fileNameOf } from '../../utils/fileName'
 import { seriesText } from '../../utils/seriesText'
 import { SECTION_SEP, sectionsField } from '../thread/cmEditor'
 import { focusKeepingScroll } from './focus'
+import { resolvedAppDir } from './images'
 import { addPendingRange, pendingRange, pendingRanges, removePendingRange, type DocRange } from './pendingRanges'
 import { replyLocked, showReplyLockToast } from './replyLock'
 
@@ -321,9 +322,15 @@ function storeFile(file: File, plan: AddPlan, tabId: string): Promise<AddedFile 
  *  larger than the clips that Dez stores is not linked either: null, after
  *  a toast. `clipSize` is the size of the clip when the drop knows it;
  *  else Dez asks it. */
-async function linkOrStore(path: string | null | Promise<string | null>, clip: StorableClip | null, store: () => Promise<AddedFile | null>, clipSize?: number): Promise<AddedFile | null> {
+async function linkOrStore(
+  path: string | null | Promise<string | null>,
+  clip: StorableClip | null,
+  store: () => Promise<AddedFile | null>,
+  clipSize?: number,
+  appDir?: string | null,
+): Promise<AddedFile | null> {
   const dropped = await path
-  if (dropped === null || !(clip === null ? isLinkedImagePath(dropped) : isLinkedMediaPath(dropped))) return await store()
+  if (dropped === null || !(clip === null ? isLinkedImagePath(dropped, appDir) : isLinkedMediaPath(dropped))) return await store()
   if (await sbp('dez.controller/images/linkPath', dropped) === null) return await store()
   if (clip !== null) {
     let size: number | null
@@ -348,12 +355,12 @@ async function linkOrStore(path: string | null | Promise<string | null>, clip: S
  *  only a path with that size. A font and a data file are always copied: a
  *  font tag names only a stored font (fontTags.ts), and the tools and the
  *  code of a model read a data file in the work folder only. */
-function dropFile(file: File, plan: AddPlan, tabId: string, pathOf: () => Promise<string | null>): Promise<AddedFile | null> {
-  if (plan.kind === 'image') return linkOrStore(pathOf(), null, () => storeImage(file))
+function dropFile(file: File, plan: AddPlan, tabId: string, pathOf: () => Promise<string | null>, appDir?: string | null): Promise<AddedFile | null> {
+  if (plan.kind === 'image') return linkOrStore(pathOf(), null, () => storeImage(file), undefined, appDir)
   if (plan.kind === 'font') return storeFont(file)
   if (plan.kind === 'data') return storeData(file, plan.extension, tabId)
   const { clip } = plan
-  return linkOrStore(pathOf(), clip, () => storeClip(file, clip), file.size)
+  return linkOrStore(pathOf(), clip, () => storeClip(file, clip), file.size, appDir)
 }
 
 /** Whether a drop at `pos` may link its files: only when `pos` is in a user
@@ -391,13 +398,13 @@ async function readDroppedFile(path: string, kind: FileKind): Promise<File | nul
  *  a clip linked (when `mayLink`) or stored (`linkOrStore`), a font stored,
  *  or a data file copied into the work folder of the conversation of the
  *  tab `tabId`. */
-function dropPath(path: string, plan: AddPlan, tabId: string, mayLink: boolean): Promise<AddedFile | null> {
+function dropPath(path: string, plan: AddPlan, tabId: string, mayLink: boolean, appDir?: string | null): Promise<AddedFile | null> {
   const linkPath = mayLink ? path : null
-  if (plan.kind === 'image') return linkOrStore(linkPath, null, () => storeImage(readDroppedFile(path, 'image')))
+  if (plan.kind === 'image') return linkOrStore(linkPath, null, () => storeImage(readDroppedFile(path, 'image')), undefined, appDir)
   if (plan.kind === 'font') return storeFont(readDroppedFile(path, 'font'))
   if (plan.kind === 'data') return storeData(readDroppedFile(path, 'data'), plan.extension, tabId)
   const { clip } = plan
-  return linkOrStore(linkPath, clip, () => storeClip(readDroppedFile(path, 'clip'), clip))
+  return linkOrStore(linkPath, clip, () => storeClip(readDroppedFile(path, 'clip'), clip), undefined, appDir)
 }
 
 /** The text of an added image, clip, or font in the doc, with the id `id`:
@@ -590,13 +597,14 @@ export function dropFiles(event: DragEvent, view: EditorView): boolean {
   const files = transferredFiles(data)
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
   const mayLink = dropMayLink(view.state, pos)
+  const appDir = resolvedAppDir(view.state)
   let paths: Promise<(string | null)[]> | undefined
   const { adds, tabId, unsupported } = filesToAdd(files, filePlan)
   const stores = adds.map(({ item, index, plan }) => dropFile(item, plan, tabId, async () => {
     if (!mayLink) return null
     paths ??= sbp('dez.controller/images/droppedFilePaths', files) as Promise<(string | null)[]>
     return (await paths)[index]
-  }))
+  }, appDir))
   if (files.length === 0 || unsupported) showUnsupportedDropToast()
   if (stores.length > 0) {
     focusKeepingScroll(view)
@@ -625,8 +633,9 @@ export function dropFilePaths(view: EditorView, paths: readonly string[], point:
     return
   }
   const mayLink = dropMayLink(view.state, pos)
+  const appDir = resolvedAppDir(view.state)
   const { adds, tabId, unsupported } = filesToAdd(localPaths, pathPlan)
-  const stores = adds.map(({ item, plan }) => dropPath(item, plan, tabId, mayLink))
+  const stores = adds.map(({ item, plan }) => dropPath(item, plan, tabId, mayLink, appDir))
   if (unsupported || localPaths.length < paths.length) showUnsupportedDropToast()
   if (stores.length > 0) void insertFiles(view, stores, { from: pos, to: pos }, 'input.drop')
 }

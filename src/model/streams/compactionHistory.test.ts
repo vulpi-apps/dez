@@ -385,7 +385,7 @@ describe('historyAssetFiles', () => {
       user('u2', idImage(`${APP}/assets/generated/images/k4.webp`, 'f')),
     ]
 
-    expect(historyAssetFiles(sections, conversationAssets(sections).found.values(), APP, CACHE)).toStrictEqual([
+    expect(historyAssetFiles(sections, conversationAssets(sections, APP).found.values(), APP, CACHE)).toStrictEqual([
       { id: 'b', file: 'k1.png' },
       { id: 'c', file: 'k2.mp4' },
       { id: 'e', file: 'k3.ttf' },
@@ -416,14 +416,14 @@ describe('historyAssetFiles', () => {
   it('lists no asset of a compaction block whose notes name a history file, and the assets of the reply after it and of the later turns', () => {
     const sections = afterBlock(blockOf(['/work/conversation-history/compaction-001.md']))
 
-    expect(historyAssetFiles(sections, conversationAssets(sections).found.values(), APP, CACHE)).toStrictEqual(NEW_FILES)
+    expect(historyAssetFiles(sections, conversationAssets(sections, APP).found.values(), APP, CACHE)).toStrictEqual(NEW_FILES)
   })
 
   // No earlier file lists them (notes of Dez 0.61.0, or a save that failed).
   it('lists the assets of a compaction block whose notes name no history file first', () => {
     const sections = afterBlock(blockOf([]))
 
-    expect(historyAssetFiles(sections, conversationAssets(sections).found.values(), APP, CACHE)).toStrictEqual([
+    expect(historyAssetFiles(sections, conversationAssets(sections, APP).found.values(), APP, CACHE)).toStrictEqual([
       { id: 'a', file: 'old.png' },
       { id: 'b', file: 'old.mp4' },
       { id: 'c', file: 'old.ttf' },

@@ -10,9 +10,70 @@ import vulpi.ipc
 import vulpi.runtime
 import vulpi.webview
 
-pub const dez_app_version = '0.61.0'
+pub const dez_app_version = '0.70.0'
 pub const dez_releases_api = 'https://api.github.com/repos/vulpi-apps/dez/releases/latest'
 pub const dez_releases_page = 'https://github.com/vulpi-apps/dez/releases'
+
+@[heap]
+struct PickedTargetsState {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	targets map[string]bool
+}
+
+const g_picked_targets = &PickedTargetsState{}
+
+fn canonical_picked_path(raw string) string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return ''
+	}
+	if os.exists(trimmed) {
+		real := os.real_path(trimmed)
+		if real.len > 0 {
+			return real
+		}
+	}
+	parent := os.dir(trimmed)
+	leaf := os.file_name(trimmed)
+	if parent.len > 0 && os.exists(parent) {
+		real_parent := os.real_path(parent)
+		if real_parent.len > 0 && leaf.len > 0 {
+			return os.join_path(real_parent, leaf)
+		}
+	}
+	return os.abs_path(trimmed)
+}
+
+pub fn record_picked_target(path string) {
+	canon := canonical_picked_path(path)
+	if canon.len == 0 {
+		return
+	}
+	mut st := unsafe { g_picked_targets }
+	st.mu.@lock()
+	st.targets[canon] = true
+	st.mu.unlock()
+}
+
+pub fn is_picked_target(path string) bool {
+	canon := canonical_picked_path(path)
+	if canon.len == 0 {
+		return false
+	}
+	mut st := unsafe { g_picked_targets }
+	st.mu.@lock()
+	ok := st.targets[canon]
+	st.mu.unlock()
+	return ok
+}
+
+pub fn clear_picked_targets_for_test() {
+	mut st := unsafe { g_picked_targets }
+	st.mu.@lock()
+	st.targets.clear()
+	st.mu.unlock()
+}
 
 @[heap]
 struct BinIdGen {
@@ -139,7 +200,7 @@ pub fn parse_latest_release_json(raw string) !ReleaseInfo {
 	if tag.len == 0 {
 		return error('Missing tag_name in release response.')
 	}
-	safe_url := if html_url.starts_with(dez_releases_page) {
+	safe_url := if html_url == dez_releases_page || html_url.starts_with('${dez_releases_page}/') {
 		html_url
 	} else {
 		dez_releases_page
@@ -155,12 +216,15 @@ pub fn get_latest_release_from(endpoint string) !ReleaseInfo {
 	h.set(.accept, 'application/vnd.github+json')
 	h.set(.user_agent, 'Dez/${dez_app_version}')
 	dur := 15 * time.second
+	ssl_cfg := stream_ssl_connect_config()!
 	mut req := http.Request{
 		method:        .get
 		url:           endpoint
 		header:        h
 		read_timeout:  dur
 		write_timeout: dur
+		validate:      ssl_cfg.validate
+		verify:        ssl_cfg.verify
 	}
 	resp := req.do() or { return error('Failed to check latest release: ${err}') }
 	if resp.status_code < 200 || resp.status_code >= 300 {
@@ -350,7 +414,7 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 
 	// --- Release Update (1 command) ---
 	b.register_command('get_latest_release', fn (_msg ipc.Message) !string {
-		rel := get_latest_release() or { return 'null' }
+		rel := get_latest_release()!
 		return rel.to_json()
 	})
 
@@ -390,15 +454,25 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		return 'null'
 	})
 
-	// --- App Files & FS (12 commands) ---
-	b.register_command('save_app_file', fn [mut bp] (msg ipc.Message) !string {
-		m := decode_json_map(msg.payload)!
+	// --- App Files & FS ---
+	mut router := b.router()
+	router.register_binary_raw('save_app_file', fn [mut bp] (req ipc.BinaryRequest) ![]u8 {
+		args_raw := if req.args_json.trim_space().len > 0 {
+			req.args_json
+		} else {
+			req.data.bytestr()
+		}
+		m := decode_json_map(args_raw)!
 		root := parse_file_root(get_req_str(m, 'root')!)!
 		path := get_req_str(m, 'path')!
-		mut store := bp.binary_store()
-		data := resolve_save_app_bytes(m, mut store, msg.payload)!
+		data := if req.args_json.trim_space().len > 0 {
+			req.data
+		} else {
+			mut store := bp.binary_store()
+			resolve_save_app_bytes(m, mut store, args_raw)!
+		}
 		save_app_file_bytes(root, path, data)!
-		return 'null'
+		return []u8{}
 	})
 
 	b.register_command('load_app_file', fn (msg ipc.Message) !string {
@@ -499,10 +573,12 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		m := decode_json_map(msg.payload)!
 		dest := get_req_str(m, 'target', 'destPath', 'dest_path', 'destination')!
 		mut grants := bp.grants()
-		if !os.is_abs_path(dest) || !grants.check(dest, .write, 'main') {
+		if !os.is_abs_path(dest) || !is_picked_target(dest) || !grants.check(dest, .write, 'main') {
 			return error('Dez can export only to a file that the user picked in the save dialog')
 		}
-		if src := get_str_opt(m, 'source') {
+		if content := get_str_opt(m, 'content') {
+			export_text_file(content, dest)!
+		} else if src := get_str_opt(m, 'source') {
 			export_file(src, dest)!
 		} else {
 			root := parse_file_root(get_req_str(m, 'root')!)!
@@ -523,6 +599,16 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		return json_quote(canonical_path(p)!)
 	})
 
+	b.register_command('home_dir', fn (_msg ipc.Message) !string {
+		return json_quote(home_dir()!)
+	})
+
+	b.register_command('resource_path', fn (msg ipc.Message) !string {
+		m := decode_json_map(msg.payload)!
+		rel := get_req_str(m, 'relative', 'path')!
+		return json_quote(resolve_resource_path(rel)!)
+	})
+
 	// --- Window / Platform / Tools (10 commands) ---
 	b.register_command('dragged_file_paths', fn (_msg ipc.Message) !string {
 		return encode_string_list(webview.dragged_file_paths())
@@ -534,8 +620,8 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 	})
 
 	b.register_command('is_window_visible', fn [mut bp] (_msg ipc.Message) !string {
-		win := bp.window_state(1) or { bp.window_state(0)! }
-		return '${win.is_visible()}'
+		vis := bp.is_window_visible(0)!
+		return '${vis}'
 	})
 
 	b.register_command('gdk_backend', fn [mut bp] (_msg ipc.Message) !string {
@@ -630,8 +716,22 @@ pub fn register_dez_commands(mut b runtime.WebviewBackend) {
 		return 'null'
 	})
 
-	b.register_command('opener.open_path', fn (msg ipc.Message) !string {
+	b.register_command('open_url', fn (msg ipc.Message) !string {
+		m := decode_json_map(msg.payload)!
+		url := get_req_str(m, 'url')!
+		dez_open_url(url)!
+		return 'null'
+	})
+
+	b.register_command('open_path', fn (msg ipc.Message) !string {
 		return handle_opener_open_path(msg.payload)
+	})
+
+	b.register_command('reveal_path', fn (msg ipc.Message) !string {
+		m := decode_json_map(msg.payload)!
+		target := get_req_str(m, 'path')!
+		dez_reveal_path(target)!
+		return 'null'
 	})
 }
 
@@ -646,85 +746,4 @@ pub fn handle_opener_open_path(payload string) !string {
 	}
 	dez_open_allowed_path(target, open_with)!
 	return json_quote(target)
-}
-
-fn is_single_allowed_child_dir(base string, parent_segs []string, norm string) bool {
-	mut parent := base
-	for s in parent_segs {
-		parent = os.join_path(parent, s)
-	}
-	prefix := parent.trim_right('/\\') + '/'
-	norm_slash := norm.replace('\\', '/')
-	prefix_slash := prefix.replace('\\', '/')
-	if !norm_slash.starts_with(prefix_slash) {
-		return false
-	}
-	seg := norm_slash[prefix_slash.len..]
-	if seg.len == 0 || seg.contains('/') || !is_app_file_segment(seg) {
-		return false
-	}
-	mut all_parts := parent_segs.clone()
-	all_parts << seg
-	if has_link_below(base, all_parts) or { return false } {
-		return false
-	}
-	return os.is_dir(norm)
-}
-
-pub fn check_allowed_open_path(raw string) !string {
-	cleaned := raw.trim_space()
-	if cleaned.len == 0 || cleaned.contains('\0') {
-		return error('Not allowed to open path ${raw}')
-	}
-	norm := cleaned.trim_right('/\\')
-	if norm.len == 0 {
-		return error('Not allowed to open path ${raw}')
-	}
-	app_dir := app_data_dir() or { return error('Not allowed to open path ${raw}') }
-	app_norm := app_dir.trim_right('/\\')
-	res_dir := resource_dir() or { '' }
-	res_norm := res_dir.trim_right('/\\')
-
-	mut allowed := norm == app_norm && os.is_dir(norm)
-	if !allowed {
-		allowed = is_single_allowed_child_dir(app_norm, ['apps'], norm)
-			|| is_single_allowed_child_dir(app_norm, ['work'], norm)
-	}
-	if !allowed && res_norm.len > 0 {
-		allowed = is_single_allowed_child_dir(res_norm, ['builtin-apps'], norm)
-	}
-	if !allowed {
-		return error('Not allowed to open path ${raw}')
-	}
-	return norm
-}
-
-pub fn dez_open_allowed_path(raw string, open_with string) ! {
-	if open_with.trim_space().len > 0 {
-		return error('Custom open_with executable is not allowed.')
-	}
-	target := check_allowed_open_path(raw)!
-	$if windows {
-		mut proc := os.new_process(os.find_abs_path_of_executable('explorer.exe') or { 'explorer.exe' })
-		proc.set_args([target])
-		proc.run()
-		proc.wait()
-	} $else $if macos {
-		mut proc := os.new_process('/usr/bin/open')
-		proc.set_args([target])
-		proc.run()
-		proc.wait()
-		if proc.code != 0 {
-			return error('Failed to open path ${target}: exit ${proc.code}')
-		}
-	} $else {
-		resolved := os.find_abs_path_of_executable('xdg-open') or { 'xdg-open' }
-		mut proc := os.new_process(resolved)
-		proc.set_args([target])
-		proc.run()
-		proc.wait()
-		if proc.code != 0 {
-			return error('Failed to open path ${target}: exit ${proc.code}')
-		}
-	}
 }

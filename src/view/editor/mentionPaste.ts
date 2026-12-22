@@ -5,6 +5,7 @@ import { plainLiveText } from '../../model/chat/content'
 import { mentionedAssets, mentionPastePlan, type MentionedAsset, type MentionPastePlan } from '../../model/chat/mentionPaste'
 import { clipboardPasteTransaction, promptPillRanges } from '../thread/cmEditor'
 import { syncDomSelection } from './focus'
+import { resolvedAppDir } from './images'
 import { lineBlockRanges, sectionTexts } from './lineBlocks'
 import { shownMentions } from './mentions'
 import { addPendingRange, pendingRange, removePendingRange, type DocRange } from './pendingRanges'
@@ -44,7 +45,7 @@ export function recordCopy(state: EditorState, text: string, conversationId: str
   // The sections as `shownMentions` reads them: as a request does.
   const sections = texts.map(({ section, text }) => ({ role: section.role, text: plainLiveText(text).text }))
   const copied = mentions.map(({ from, id }) => ({ section: texts.findLastIndex((text) => text.from <= from), id }))
-  const assets = mentionedAssets(sections, copied)
+  const assets = mentionedAssets(sections, copied, resolvedAppDir(state))
   if (assets.size > 0) lastCopy = { text, conversationId, assets }
 }
 
@@ -118,7 +119,7 @@ function planPaste(state: EditorState, text: string, record: CopyRecord): Planne
   const sections = sectionTexts(pasted.state).map(({ section, from, text }) => ({ role: section.role, from, text }))
   // The place of the copies is before the paste, so it is the same offset
   // in the doc of the plain paste.
-  const plan = mentionPastePlan({ doc: pasted.newDoc.toString(), sections, pasted: ranges[0], copiesAt: place.at }, record.assets)
+  const plan = mentionPastePlan({ doc: pasted.newDoc.toString(), sections, pasted: ranges[0], copiesAt: place.at }, record.assets, resolvedAppDir(state))
   return { paste, plan, beforePrompt: place.beforePrompt }
 }
 

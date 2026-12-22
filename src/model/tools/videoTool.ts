@@ -848,6 +848,7 @@ function programCall(
 export interface CallContext {
   sections: readonly Section[]
   conversationId: string
+  appDir: string | null
 }
 
 // The folder of `/work` that the `save_to` of an ffmpeg call names; null
@@ -902,7 +903,7 @@ export interface FfmpegCall extends ProgramCall {
  *  (`programCall`). */
 export function ffmpegCall(args: ToolArguments, context: CallContext): FfmpegCall {
   const timeoutMs = jobTimeoutMs(args, DEFAULT_VIDEO_TIMEOUT_SECONDS)
-  const assets = conversationAssets(context.sections)
+  const assets = conversationAssets(context.sections, context.appDir)
   const fonts = fontsArgument(args, context.conversationId, assets, NOT_DONE.ffmpeg)
   const textFiles = textFilesArgument(args, NOT_DONE.ffmpeg)
   const saveTo = saveToArgument(args, context.conversationId)
@@ -913,7 +914,7 @@ export function ffmpegCall(args: ToolArguments, context: CallContext): FfmpegCal
 /** The run that a `video ffprobe` call asks for, as `ffmpegCall`. ffprobe
  *  gets no font. */
 export function ffprobeCall(args: ToolArguments, context: CallContext): ProgramCall {
-  return programCall('ffprobe', FFPROBE_FIXED_ARGS, args, context, conversationAssets(context.sections), [])
+  return programCall('ffprobe', FFPROBE_FIXED_ARGS, args, context, conversationAssets(context.sections, context.appDir), [])
 }
 
 // The name of the font `font` in the result of a call, with the name of
@@ -984,7 +985,7 @@ export interface JoinCall {
  *  time limit, fewer than two ids, a word that is no id, and an id that
  *  names no video clip; the text tells the model the ids that it can
  *  name. */
-export function joinClipsCall(args: ToolArguments, sections: readonly Section[]): JoinCall {
+export function joinClipsCall(args: ToolArguments, sections: readonly Section[], appDir: string | null): JoinCall {
   const timeoutMs = jobTimeoutMs(args, DEFAULT_VIDEO_TIMEOUT_SECONDS)
   const form = 'Give the ids of the video clips in the order of the join, as in "@c @d".'
   const ids = assetIdWords(args, 'clips', 'a clip', `${form} Dez started no job.`)
@@ -992,7 +993,7 @@ export function joinClipsCall(args: ToolArguments, sections: readonly Section[])
     throw new ToolError(`\`clips\` names ${ids.length === 0 ? 'no clip' : 'one clip'}, and a join needs two or more video clips. ${form} Dez started no job.`)
   }
 
-  const assets = conversationAssets(sections)
+  const assets = conversationAssets(sections, appDir)
   const videoIds = Array.from(assets.clips.values()).filter((clip) => clip.kind === 'video').map((clip) => `@${clip.id}`)
   const inputs = new Map<string, ClipInput>()
   const clips = ids.map((id) => {

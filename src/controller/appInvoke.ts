@@ -478,7 +478,8 @@ export async function runAliasCall(
   writers: Pick<ToolRunContext, 'writeImage' | 'writeClip'>,
   signal: AbortSignal,
 ): Promise<{ content: string, isError: boolean }> {
-  const call = await checkedAppRun(aliasInvokeCall(alias, args, sections))
+  const appDir = await sbp('dez.native/getAppDir') as string
+  const call = await checkedAppRun(aliasInvokeCall(alias, args, sections, appDir))
   const caller: ScriptRunCaller = { toolName: alias.tool, texts: aliasRunTexts(alias) }
   signal.throwIfAborted()
   // The clock of the call, as `TabJobs` has one for each job: the time

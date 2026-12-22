@@ -1,15 +1,16 @@
 import sbp from '@sbp/sbp'
-import { openPath, openUrl, revealItemInDir } from '@vulpi-apps/plugin-opener'
+import { invoke } from '@vulpi-apps/api'
 import { appNamed } from '../model/tools/appsTool'
 import { conversationWorkFolder } from '../model/tools/conversationWork'
 import { errorText, rawErrorText } from '../utils/errorText'
 import { pathWithTilde } from '../utils/homePath'
 import type { AppFileRoot } from './nativeTypes'
 
-// The user's home folder, read once at the app start (`readHomeFolder`):
-// the folder does not change while the app runs. Null before the read, and
-// when it failed.
+// The user's home folder and the Dez app folder, read once at app start
+// (`readHomeFolder`, `readAppFolder`): neither changes while the app runs.
+// Null before the read, and when it failed.
 let homeFolder: string | null = null
+let appFolder: string | null = null
 
 /** Reads the user's home folder for `dez.controller/displayPath`. The app
  *  start calls it before it restores the tabs, so that a player shows the
@@ -22,13 +23,24 @@ export async function readHomeFolder(): Promise<void> {
   }
 }
 
+/** Reads the Dez app folder for `dez.controller/appDir` before tabs are
+ *  restored, so the editor and mention rules know which image paths are
+ *  stored under this Dez folder. */
+export async function readAppFolder(): Promise<void> {
+  try {
+    appFolder = await sbp('dez.native/getAppDir') as string
+  } catch (error) {
+    console.error('Failed to read the Dez folder:', error)
+  }
+}
+
 export default sbp('sbp/selectors/register', {
   'dez.controller/openUrl' (url: string): void {
     if (!url || typeof url !== 'string') {
       throw Error('sbp("dez.controller/openUrl") failed - "url" is required and must be a string')
     }
 
-    openUrl(url).catch((error) => {
+    invoke<void>('open_url', { url }).catch((error) => {
       console.error('Failed to open URL:', error)
     })
   },
@@ -62,7 +74,7 @@ export default sbp('sbp/selectors/register', {
         const path = appNamed(app)
         folder = `${await sbp('dez.native/getAppDir', path.root) as string}/${path.file}`
       }
-      await openPath(folder)
+      await invoke<void>('open_path', { path: folder })
     } catch (error) {
       if (app === undefined && conversation === undefined) {
         console.error('Failed to open the Dez folder:', error)
@@ -104,7 +116,7 @@ export default sbp('sbp/selectors/register', {
   // the error toast.
   async 'dez.controller/revealInFileManager' (path: string): Promise<void> {
     try {
-      await revealItemInDir(path)
+      await invoke<void>('reveal_path', { path })
     } catch (error) {
       console.error('Failed to show the file in the file manager:', error)
       const shownPath = sbp('dez.controller/displayPath', path) as string
@@ -131,6 +143,10 @@ export default sbp('sbp/selectors/register', {
   // for a text that tells the user where Dez keeps its files. Null when the
   // folder cannot be read (a system with no cache folder): the caller words
   // the place without a path then.
+  'dez.controller/appDir' (): string | null {
+    return appFolder
+  },
+
   async 'dez.controller/displayAppDir' (root: AppFileRoot = 'app'): Promise<string | null> {
     try {
       return sbp('dez.controller/displayPath', await sbp('dez.native/getAppDir', root)) as string

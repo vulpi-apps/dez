@@ -108,6 +108,8 @@ export interface CompactedSectionsInput {
   imageBytes: ReadonlyMap<string, number>
   /** A new section id. */
   newId: () => string
+  /** The app folder used to verify stored image paths in agent text. */
+  appDir?: string | null
 }
 
 /** The result of a compaction. */
@@ -130,18 +132,18 @@ interface Plan {
 // The image references of `text`, a kept message whose linked paths count
 // by `rule`, as a request reads them (`assetTextPieces`: a reference in a
 // media tag is none), with offsets in `text`.
-function messageReferences(text: string, rule: LinkedPathRule): ImageReference[] {
-  return assetTextPieces(text, rule).flatMap((piece) => (piece.kind === 'reference'
-    ? findImageReferences(text.slice(piece.from, piece.to), rule).map((reference) => ({ ...reference, from: piece.from, to: piece.to }))
+function messageReferences(text: string, rule: LinkedPathRule, appDir?: string | null): ImageReference[] {
+  return assetTextPieces(text, rule, appDir).flatMap((piece) => (piece.kind === 'reference'
+    ? findImageReferences(text.slice(piece.from, piece.to), rule, { appDir }).map((reference) => ({ ...reference, from: piece.from, to: piece.to }))
     : []))
 }
 
 // The text of `message` with the kept mark on the images of `asText` and
 // on no other image. The marks of a message are set new at each compaction.
-function withKeptMarks({ text, rule }: KeptMessage, asText: ReadonlySet<number>): string {
+function withKeptMarks({ text, rule }: KeptMessage, asText: ReadonlySet<number>, appDir?: string | null): string {
   let marked = ''
   let end = 0
-  for (const reference of messageReferences(text, rule)) {
+  for (const reference of messageReferences(text, rule, appDir)) {
     const kept = asText.has(reference.from)
     if (kept === isKeptImage(reference)) continue
     marked += text.slice(end, reference.from) + imageReferenceTextWithKeptMark(reference, kept)
@@ -152,17 +154,17 @@ function withKeptMarks({ text, rule }: KeptMessage, asText: ReadonlySet<number>)
 
 // The linked paths that count in `text`, whose linked paths count by
 // `rule`: the ones of its image references and of its media tags.
-function linkedPathsOf(text: string, rule: LinkedPathRule): string[] {
+function linkedPathsOf(text: string, rule: LinkedPathRule, appDir?: string | null): string[] {
   return [
-    ...findImageReferences(text, rule).filter((reference) => reference.linked).map((reference) => reference.path),
+    ...findImageReferences(text, rule, { appDir }).filter((reference) => reference.linked).map((reference) => reference.path),
     ...findMediaTags(text, rule).flatMap(({ src }) => (src !== null && isLinkedMediaPath(src) && linkedPathCounts(src, rule) ? [src] : [])),
   ]
 }
 
 /** The sections of a tab after a compaction; see the top of this file. */
 export function compactedSections(input: CompactedSectionsInput): CompactedSections {
-  const { sections, model, choices, answer, clipPictures, imageBytes } = input
-  const scope = compactionScope(sections, input.replySectionId)
+  const { sections, model, choices, answer, clipPictures, imageBytes, appDir } = input
+  const scope = compactionScope(sections, input.replySectionId, appDir)
   const finalMessage = scope.final
   const noteId = input.newId()
   const oldBlock = sections.length > 0 ? sectionCompactionBlock(sections[0]) : null
@@ -179,13 +181,13 @@ export function compactedSections(input: CompactedSectionsInput): CompactedSecti
   // of the kept message, in section and text order: the notes keep them
   // as text. The compaction section holds the ones of the compaction
   // before.
-  const unnamed = sections.slice(0, scope.end).flatMap((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index))
+  const unnamed = sections.slice(0, scope.end).flatMap((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index), appDir)
     .filter((reference) => reference.id === null && !inMessage(index, reference.from)))
   // The linked paths that the new block holds and that count where they
   // are now: in the kept message, in the text of a kept asset, and in an
   // image with no id.
   const linked = new Set<string>()
-  if (finalMessage !== null) linkedPathsOf(finalMessage.text, finalMessage.rule).forEach((path) => linked.add(path))
+  if (finalMessage !== null) linkedPathsOf(finalMessage.text, finalMessage.rule, appDir).forEach((path) => linked.add(path))
   for (const { asset: { asset } } of staying) {
     if (asset.kind === 'image' && asset.reference.linked) linked.add(asset.reference.path)
     // `conversationAssets` gives a clip no `src` for a linked one that does
@@ -213,7 +215,7 @@ export function compactedSections(input: CompactedSectionsInput): CompactedSecti
       return picture === undefined ? [] : [picture]
     })
     const notes = compactionNotesText({
-      finalMessage: finalMessage === null ? null : withKeptMarks(finalMessage, asText),
+      finalMessage: finalMessage === null ? null : withKeptMarks(finalMessage, asText, appDir),
       finalReply: scope.finalReply,
       summary: answer.summary,
       assets,
@@ -230,7 +232,7 @@ export function compactedSections(input: CompactedSectionsInput): CompactedSecti
   // Whether the images and the pictures of the head of `plan` fit in the
   // limits.
   const fits = (plan: Plan): boolean => budgetAfter(input.limits, contextImageCost(
-    sectionsToStreamMessages([{ id: noteId, role: 'agent', content: [textNode(head(plan).text)] }], model, { sendImages: true, sendTools: false }).messages,
+    sectionsToStreamMessages([{ id: noteId, role: 'agent', content: [textNode(head(plan).text)] }], model, { sendImages: true, sendTools: false, appDir }).messages,
     input.rule,
     imageBytes,
   )) !== null
@@ -239,7 +241,7 @@ export function compactedSections(input: CompactedSectionsInput): CompactedSecti
   // last image first.
   const images = finalMessage === null
     ? []
-    : messageReferences(finalMessage.text, finalMessage.rule).map((reference) => ({ from: reference.from, path: reference.path }))
+    : messageReferences(finalMessage.text, finalMessage.rule, appDir).map((reference) => ({ from: reference.from, path: reference.path }))
   const asText = new Set(images.filter(({ path }) => !imageBytes.has(path)).map(({ from }) => from))
   const asPixels = images.filter(({ from }) => !asText.has(from))
   const noShown: ReadonlySet<string> = new Set()

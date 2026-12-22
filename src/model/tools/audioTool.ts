@@ -76,12 +76,12 @@ export function audioClipId(args: ToolArguments): string {
  *  part of its section (`sectionClipSource`, `sectionLinkedRuleParts`).
  *  Throws for an id that names a video clip, an image, or nothing; the
  *  text tells the model the ids of the audio clips that it can name. */
-export function audioClipOf(sections: readonly Section[], id: string): MediaTag {
+export function audioClipOf(sections: readonly Section[], id: string, appDir: string | null): MediaTag {
   const tags = sections.flatMap((section, index) => partsMediaTags(sectionLinkedRuleParts(section, index)).map(({ tag, rule }) => ({ ...tag, src: sectionClipSource(tag.src, rule) })))
   const tag = tags.findLast((candidate) => candidate.id === id)
   if (tag?.kind === 'audio') return tag
   if (tag?.kind === 'video') throw new ToolError(`@${id} is a video clip. The audio tool works on audio clips only.`)
-  if (sections.some((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index)).some((reference) => reference.id === id))) {
+  if (sections.some((section, index) => partsImageReferences(sectionLinkedRuleParts(section, index), appDir).some((reference) => reference.id === id))) {
     throw new ToolError(`@${id} is an image. The audio tool works on audio clips only.`)
   }
   const ids = [...new Set(tags.filter((candidate) => candidate.kind === 'audio').map((candidate) => `@${candidate.id}`))]

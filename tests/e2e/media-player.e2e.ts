@@ -147,10 +147,32 @@ describe('media player', () => {
 
   // Moves the pointer away to `away`, then onto the first Save control: the
   // trash of a saved clip shows only when the pointer comes to the check
-  // anew.
+  // anew. Wait for `.media-player__save` width transition to finish after
+  // leaving so the center lands inside the final 24px target.
   async function armTrash (away: Point = OFF_PLAYERS): Promise<void> {
     await movePointer(browser, away)
-    await movePointer(browser, await elementCenter(browser, '.media-player__save'))
+    await browser.execute(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    let stable: Point | null = null
+    let lastBox: string | null = null
+    await browser.waitUntil(async () => {
+      const box = await browser.execute(() => {
+        const el = document.querySelector('.media-player__save')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return {
+          key: `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`,
+          center: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+        }
+      })
+      if (!box) return false
+      if (box.key === lastBox) {
+        stable = box.center
+        return true
+      }
+      lastBox = box.key
+      return false
+    }, { timeout: 5_000, interval: 60, timeoutMsg: '.media-player__save bounds did not stabilize' })
+    await movePointer(browser, stable ?? await elementCenter(browser, '.media-player__save'))
     await waitForValue(browser, 'trash', saveLabel, 'Delete the saved file')
   }
 

@@ -9,7 +9,8 @@
 	     signature, and the hardened runtime loads no such file ("mapped file
 	     has no Team ID and is not a platform binary") unless this turns off
 	     library validation. The OS rule of the run (Seatbelt) still guards
-	     the files that Deno can open. Not yet tested on macOS. -->
+	     the files that Deno can open. Apply only to dez-deno, not to the main
+	     app bundle or ffmpeg/ffprobe. -->
 	<key>com.apple.security.cs.disable-library-validation</key>
 	<true/>
 </dict>

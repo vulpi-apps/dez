@@ -51,7 +51,7 @@ fn locked_error_response(status int, reason string, msg string) webview.Protocol
 	}
 }
 
-pub fn allows_navigation(raw_url string) bool {
+pub fn allows_navigation_with_dev(raw_url string, dev_origin string) bool {
 	trimmed := raw_url.trim_space()
 	if trimmed.len == 0 || trimmed == 'about:blank' {
 		return true
@@ -68,11 +68,20 @@ pub fn allows_navigation(raw_url string) bool {
 	if scheme == 'http' && host == 'dezapp.localhost' {
 		return true
 	}
-	if scheme == 'http' && (host == 'localhost' || host == '127.0.0.1') {
-		port := parsed.port()
-		return port == '1420' || port == '4173' || port == '5173'
+	if dev_origin.len > 0 && scheme == 'http' {
+		origin := '${scheme}://${parsed.host}'
+		if origin == dev_origin {
+			return true
+		}
 	}
 	return false
+}
+
+pub fn allows_navigation(raw_url string) bool {
+	$if !prod {
+		return allows_navigation_with_dev(raw_url, 'http://localhost:1420')
+	}
+	return allows_navigation_with_dev(raw_url, '')
 }
 
 pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
@@ -102,6 +111,9 @@ pub fn parse_dezapp_uri(raw_uri string) !(string, string) {
 }
 
 fn request_range_header(req webview.ProtocolRequest) string {
+	if req.raw_range.len > 0 {
+		return req.raw_range
+	}
 	if req.range.len > 0 {
 		return req.range
 	}

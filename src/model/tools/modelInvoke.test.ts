@@ -80,7 +80,7 @@ interface CallFacts {
 }
 
 function anyInvocation(args: ToolArguments, { sections = CONVERSATION, modelParameters = {}, providerSettings = {} }: CallFacts = {}): ModelInvocation {
-  return modelInvocation(args, { cache: CACHE, providers: [VENICE, CLIPS], modelParameters, providerSettings, sections })
+  return modelInvocation(args, { cache: CACHE, providers: [VENICE, CLIPS], modelParameters, providerSettings, sections, appDir: '/home/u/.config/dez' })
 }
 
 // The request of a call to a media model.

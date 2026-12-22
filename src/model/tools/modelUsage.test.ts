@@ -59,8 +59,8 @@ function models(request: ModelRequest): ModelInfo[] {
 // `mediaRequestInput`).
 function mediaInput(kind: MediaKind, model: ModelInfo, sections: Section[]) {
   const tab = [...sections, reply('new', '')]
-  const { newestUserMessage } = sectionsToStreamMessages(tab, ref, { sendImages: model.imageInput !== false, sendTools: false })
-  return mediaRequestInput(kind, newestUserMessage, tab, model)
+  const { newestUserMessage } = sectionsToStreamMessages(tab, ref, { sendImages: model.imageInput !== false, sendTools: false, appDir: '/home/u/.config/dez' })
+  return mediaRequestInput(kind, newestUserMessage, tab, model, '/home/u/.config/dez')
 }
 
 const has = (usage: string[], ...texts: string[]) => texts.some((text) => usage.includes(text))
@@ -87,6 +87,7 @@ describe('modelUsage', () => {
         modelParameters: {},
         providerSettings: {},
         sections: [],
+        appDir: '/home/u/.config/dez',
       },
     )
     const invokeTexts: string[] = [USAGE_TEXTS.invokeSends, USAGE_TEXTS.invokeSendsChat, USAGE_TEXTS.invokeSendsChatClips]
@@ -156,6 +157,7 @@ describe('modelUsage', () => {
             modelParameters: {},
             providerSettings: {},
             sections,
+            appDir: '/home/u/.config/dez',
           })
           return true
         } catch (error) {

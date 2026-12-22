@@ -5,7 +5,7 @@ import type { ProviderConfig } from '../model/providers'
 import type { ModelSnapshot } from '../model/snapshot'
 import { startSaveErrorToasts, stopSaveErrorToasts } from './tabs'
 import { stopUpdateCheckerService } from './updates'
-import { readHomeFolder } from './utils'
+import { readAppFolder, readHomeFolder } from './utils'
 
 let initialized = false
 let initPromise: Promise<void> | null = null
@@ -78,8 +78,10 @@ export default sbp('sbp/selectors/register', {
       await sbp('dez.model/modelCache/init')
 
       // Before the tabs: the players of a restored conversation show the
-      // path of their file (`dez.controller/displayPath`) at once.
-      await readHomeFolder()
+      // path of their file (`dez.controller/displayPath`) at once, and the
+      // editor knows `dez.controller/appDir`.
+      await Promise.all([readHomeFolder(), readAppFolder()])
+      sbp('dez.model/setAppDir', sbp('dez.controller/appDir') as string | null)
       // Before the restore: a save of a restored tab can fail too.
       startSaveErrorToasts()
       if (Array.isArray(state.tabs)) {

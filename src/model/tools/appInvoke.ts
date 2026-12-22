@@ -295,9 +295,9 @@ function knownInputs(ids: Iterable<string>, assets: ConversationAssets, wording:
 // each one once, in the order of the call, from the sections `sections` of
 // its tab. Throws a `ToolError` for a word that is no id and for an id
 // that names no input, whose text ends with `notDone`.
-function callInputs(args: SubcommandArguments, sections: readonly Section[], notDone: string): AppInput[] {
+function callInputs(args: SubcommandArguments, sections: readonly Section[], appDir: string | null, notDone: string): AppInput[] {
   const ids = new Set(assetIdWords(args, 'inputs', 'an image, a clip, or a font', `Give the ids of the images, the clips, and the fonts, as in "@a @c". ${notDone}`))
-  return knownInputs(ids, conversationAssets(sections), { argument: '`inputs`', notDone, fonts: true })
+  return knownInputs(ids, conversationAssets(sections, appDir), { argument: '`inputs`', notDone, fonts: true })
 }
 
 /** The run that an `apps invoke` call asks for, from its checked arguments
@@ -306,13 +306,13 @@ function callInputs(args: SubcommandArguments, sections: readonly Section[], not
  *  time limit, an input that names no image, no clip, and no font, and a
  *  `decode` that is not valid. It reads no file: `checkInvokeTarget` tells
  *  whether the app can run. */
-export function invokeCall(args: SubcommandArguments, sections: readonly Section[]): InvokeCall {
+export function invokeCall(args: SubcommandArguments, sections: readonly Section[], appDir: string | null): InvokeCall {
   const app = appNamed((typeof args.name === 'string' ? args.name : '').trim())
   const timeoutMs = jobTimeoutMs(args, APP_RUN_DEFAULT_SECONDS)
   return {
     ...appRunPaths(app),
     parameters: parametersOf(args),
-    inputs: callInputs(args, sections, NOT_DONE),
+    inputs: callInputs(args, sections, appDir, NOT_DONE),
     timeoutMs,
     decode: callDecode(args),
   }
@@ -332,8 +332,8 @@ const CODE_NOT_DONE = 'Dez ran nothing.'
  *  checks them). Throws a `ToolError`, whose text tells the model how to
  *  fix the call, for no code, a bad time limit, and an input that names
  *  no image, no clip, and no font. */
-export function codeRunCall(args: ToolArguments, sections: readonly Section[]): CodeRunCall {
-  return { ...jsEvalCall(args), inputs: callInputs(args, sections, CODE_NOT_DONE) }
+export function codeRunCall(args: ToolArguments, sections: readonly Section[], appDir: string | null): CodeRunCall {
+  return { ...jsEvalCall(args), inputs: callInputs(args, sections, appDir, CODE_NOT_DONE) }
 }
 
 /** One script run (controller/appInvoke.ts): the code of the script app
@@ -358,10 +358,10 @@ export type ScriptRun =
  *  app writes that file, so Dez checks the path before the run, as the
  *  other Dez tools that write files refuse the history. The app itself
  *  checks its parameters. */
-export function aliasInvokeCall(alias: AppAlias, args: ToolArguments, sections: readonly Section[]): InvokeCall {
+export function aliasInvokeCall(alias: AppAlias, args: ToolArguments, sections: readonly Section[], appDir: string | null): InvokeCall {
   const call = aliasCallText(alias)
   const notDone = aliasNotDoneText(alias)
-  const assets = conversationAssets(sections)
+  const assets = conversationAssets(sections, appDir)
   const inputs: AppInput[] = []
   // The input parameter of each id, for a clip in two of them.
   const parameterOf = new Map<string, string>()

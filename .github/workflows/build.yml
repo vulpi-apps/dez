@@ -48,6 +48,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
@@ -64,6 +66,9 @@ jobs:
         with:
           target: ${{ matrix.triple }}
 
+      - name: Verify shipped manifests
+        run: node scripts/check-shipped-files.js
+
       - name: Install frontend dependencies
         env:
           NODE_OPTIONS: ${{ matrix.os == 'ubuntu-24.04' && '--use-openssl-ca' || '' }}
@@ -73,7 +78,6 @@ jobs:
         run: npm run build
 
       - name: Run frontend unit tests (Vitest)
-        if: runner.os != 'Windows'
         run: npm test -- --testTimeout=30000
 
       - name: Type-check E2E harness
@@ -85,21 +89,23 @@ jobs:
       - name: Install Vulpi module (Unix)
         if: runner.os != 'Windows'
         run: |
-          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
+          VULPI_TAG="$(node -p "require('./scripts/vulpi-pin.json').vulpiTag")"
+          VULPI_REPO="$(node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
 
       - name: Install Vulpi module (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $vulpiTag = node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version"
+          $vulpiTag = node -p "require('./scripts/vulpi-pin.json').vulpiTag"
+          $vulpiRepo = node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo"
           $vmods = Join-Path $env:USERPROFILE '.vmodules'
           New-Item -ItemType Directory -Force $vmods | Out-Null
           $target = Join-Path $vmods 'vulpi'
           if (Test-Path $target) { Remove-Item $target -Force -Recurse }
-          git clone --depth 1 --branch $vulpiTag https://github.com/vulpi-apps/vulpi.git $target
+          git clone --depth 1 --branch $vulpiTag $vulpiRepo $target
 
       - name: Install Linux GUI & WebKitGTK dependencies
         if: matrix.os == 'ubuntu-24.04'
@@ -116,8 +122,11 @@ jobs:
             patchelf \
             pkg-config
 
+      - name: Validate Vulpi project configuration and capabilities
+        run: node scripts/vulpi.js check . --skip-fetch
+
       - name: Build release binary via Vulpi CLI
-        run: npx vulpi build --profile release
+        run: node scripts/vulpi.js build --profile release --skip-fetch
 
       - name: Run V backend unit tests
         run: v -cc ${{ matrix.v_cc }} test src-vulpi

@@ -75,7 +75,7 @@ describe('the video tool', () => {
 
   it('runs a job for the time that its help states when a call gives none', () => {
     expect(ffmpegCall({ arguments: '-i @c out.mp4' }, videoContext(CONVERSATION)).timeoutMs).toBe(DEFAULT_VIDEO_TIMEOUT_SECONDS * 1000)
-    expect(joinClipsCall({ clips: '@c @d' }, CONVERSATION).timeoutMs).toBe(DEFAULT_VIDEO_TIMEOUT_SECONDS * 1000)
+    expect(joinClipsCall({ clips: '@c @d' }, CONVERSATION, '/home/u/.config/dez').timeoutMs).toBe(DEFAULT_VIDEO_TIMEOUT_SECONDS * 1000)
     expect(subcommand('ffmpeg').parameters.at(-1)?.description).toContain(`${DEFAULT_VIDEO_TIMEOUT_SECONDS} (10 minutes)`)
   })
 
@@ -127,7 +127,7 @@ describe('the video tool', () => {
     for (const example of examples) expect(() => ffmpegCall(example, context), String(example.arguments)).not.toThrow()
     expect(() => ffmpegCall(subcommand('ffmpeg').example as ToolArguments, context)).not.toThrow()
     expect(() => ffprobeCall(subcommand('ffprobe').example as ToolArguments, context)).not.toThrow()
-    expect(() => joinClipsCall(subcommand('join_clips').example as ToolArguments, CONVERSATION)).not.toThrow()
+    expect(() => joinClipsCall(subcommand('join_clips').example as ToolArguments, CONVERSATION, '/home/u/.config/dez')).not.toThrow()
   })
 })
 
@@ -486,7 +486,7 @@ describe('ffmpegCall', () => {
   })
 
   it('refuses a path of /work in a conversation that has no work folder', () => {
-    const message = refusal(() => ffmpegCall({ arguments: '-i /work/a.mp4 out.mp4' }, { sections: CONVERSATION, conversationId: '../x' }))
+    const message = refusal(() => ffmpegCall({ arguments: '-i /work/a.mp4 out.mp4' }, { sections: CONVERSATION, conversationId: '../x', appDir: '/home/u/.config/dez' }))
 
     expect(message).toContain('This conversation has no /work folder')
     expect(message).toContain('This is a fault of Dez')
@@ -545,15 +545,17 @@ describe('ffprobeCall', () => {
 })
 
 describe('joinClipsCall', () => {
+  const APP_DIR = '/home/u/.config/dez'
+
   it('gives the clips in the order of the call, and each one once as a file', () => {
-    const { clips, inputs } = joinClipsCall({ clips: '@c @d @c' }, CONVERSATION)
+    const { clips, inputs } = joinClipsCall({ clips: '@c @d @c' }, CONVERSATION, APP_DIR)
 
     expect(clips.map(({ name }) => name)).toStrictEqual(['c.webm', 'd.webm', 'c.webm'])
     expect(inputs.map(({ id }) => id)).toStrictEqual(['c', 'd'])
   })
 
   it('takes ids with no @ and with commas', () => {
-    expect(joinClipsCall({ clips: 'd, c' }, CONVERSATION).clips.map(({ id }) => id)).toStrictEqual(['d', 'c'])
+    expect(joinClipsCall({ clips: 'd, c' }, CONVERSATION, APP_DIR).clips.map(({ id }) => id)).toStrictEqual(['d', 'c'])
   })
 
   it.each([
@@ -564,7 +566,7 @@ describe('joinClipsCall', () => {
     ['@c @b', '@b is an audio clip'],
     ['@c @z', 'No video clip of this conversation has the id @z. Its video clips are @c, @d'],
   ])('refuses the clips %j', (clips, cause) => {
-    const message = refusal(() => joinClipsCall({ clips }, CONVERSATION))
+    const message = refusal(() => joinClipsCall({ clips }, CONVERSATION, APP_DIR))
 
     expect(message).toContain(cause)
     expect(message).toContain('Dez started no job.')
@@ -572,11 +574,11 @@ describe('joinClipsCall', () => {
   })
 
   it('tells that a conversation has no video clip', () => {
-    expect(refusal(() => joinClipsCall({ clips: '@c @d' }, [user('u1', 'Join them.')]))).toContain('This conversation has no video clips')
+    expect(refusal(() => joinClipsCall({ clips: '@c @d' }, [user('u1', 'Join them.')], APP_DIR))).toContain('This conversation has no video clips')
   })
 
   it('refuses a bad time limit, and tells its own default', () => {
-    const message = refusal(() => joinClipsCall({ clips: '@c @d', timeout_seconds: 4000 }, CONVERSATION))
+    const message = refusal(() => joinClipsCall({ clips: '@c @d', timeout_seconds: 4000 }, CONVERSATION, APP_DIR))
 
     expect(message).toContain('10 to 3600')
     expect(message).toContain('10 minutes')

@@ -110,7 +110,7 @@ export const FONT_CONVERSATION = [...CONVERSATION, user('u3', fontTagText(FOCO))
 /** The context of a `video` call in the conversation of `sections`, whose
  *  id is `CONVERSATION_ID`. */
 export function videoContext(sections: readonly Section[] = CONVERSATION): CallContext {
-  return { sections, conversationId: CONVERSATION_ID }
+  return { sections, conversationId: CONVERSATION_ID, appDir: '/home/u/.config/dez' }
 }
 
 /** A video stream of a probe output, as ffprobe writes it. */

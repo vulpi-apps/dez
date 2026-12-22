@@ -379,3 +379,42 @@ describe('image media types', () => {
     expect(imageMediaType('png')).toBeNull()
   })
 })
+
+describe('appDir scoping for stored image paths (FE-1)', () => {
+  const appDir = '/home/ann/.config/dez'
+  const outsideStoredForm = '/home/ann/site/assets/images/logo.png'
+  const otherAppStoredForm = '/home/bob/.config/dez/assets/images/pic.png'
+  const text = `![id=zz](${outsideStoredForm}) ![id=bb](${otherAppStoredForm}) ![id=aa](${PNG})`
+
+  it('rejects stored-form paths outside appDir in isImagePath when appDir is provided', () => {
+    expect(isImagePath(PNG, appDir)).toBe(true)
+    expect(isImagePath(GENERATED, appDir)).toBe(true)
+    expect(isImagePath(outsideStoredForm, appDir)).toBe(false)
+    expect(isImagePath(otherAppStoredForm, appDir)).toBe(false)
+    expect(isImagePath(PNG, null)).toBe(false)
+    expect(isLinkedImagePath(outsideStoredForm, appDir)).toBe(true)
+    expect(isLinkedImagePath(PNG, appDir)).toBe(false)
+  })
+
+  it('ignores model-written stored-form paths outside appDir in agent sections', () => {
+    expect(findImageReferences(text, 'agent', { appDir })).toMatchObject([
+      { path: PNG, linked: false, id: 'aa' },
+    ])
+    expect(findImageReferences(text, 'agent', { appDir: null })).toEqual([])
+  })
+
+  it('treats stored-form paths outside appDir in user sections as linked images', () => {
+    expect(findImageReferences(text, 'user', { appDir })).toMatchObject([
+      { path: outsideStoredForm, linked: true, id: 'zz' },
+      { path: otherAppStoredForm, linked: true, id: 'bb' },
+      { path: PNG, linked: false, id: 'aa' },
+    ])
+  })
+
+  it('does not split or label unverified agent-section stored-form paths', () => {
+    const fakeOnly = `Look at ![id=zz](${outsideStoredForm})`
+    expect(labelImageReferences(fakeOnly, 'agent', undefined, appDir)).toBe(fakeOnly)
+    expect(labelImageReferences(fakeOnly, 'user', undefined, appDir)).toBe('Look at [image]')
+    expect(splitImageReferences(fakeOnly, 'agent', appDir)).toEqual([{ kind: 'text', text: fakeOnly }])
+  })
+})

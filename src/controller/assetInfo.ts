@@ -185,7 +185,8 @@ async function clipCheckLines(input: ClipInput, probed: ProbedClip, checks: read
 export async function assetInfoResult(args: ToolArguments, sections: readonly Section[], signal: AbortSignal): Promise<string> {
   const ids = assetIdsArgument(args, { max: MAX_ASSET_INFO_IDS, notDone: ASSET_INFO_WORDING.notDone, fonts: ASSET_INFO_WORDING.fonts })
   const checks = assetInfoChecks(args)
-  const assets = conversationAssets(sections)
+  const appDir = await sbp('dez.native/getAppDir') as string
+  const assets = conversationAssets(sections, appDir)
   const named = ids.flatMap((id) => assets.found.get(id) ?? [])
   if (named.length < ids.length) {
     throw new ToolError(unknownAssetsText(ids.filter((id) => !assets.found.has(id)), assets, ASSET_INFO_WORDING))
@@ -216,7 +217,7 @@ export async function assetInfoResult(args: ToolArguments, sections: readonly Se
     })
   }
 
-  const places = assetPlaces(sections, named)
+  const places = assetPlaces(sections, named, appDir)
   return assetInfoText(named.flatMap((asset, index) => [
     assetInfoLine(asset.id, asset.kind === 'clip' ? asset.clip.kind : asset.kind, facts[index], places[index]),
     ...(checked[index] ?? []),

@@ -627,24 +627,25 @@ const attached = ({ other: _other, ...clip }: MediaTagData) => clip
 const NO_CLIPS = { clips: [], clipsLeftOut: { audio: 0, video: 0 } }
 
 describe('messageClips', () => {
+  const APP_DIR = '/home/u/.config/dez'
   const clipsReply = reply('a1', `Here:\n${mediaTagText(SONG)}\n${mediaTagText(DANCE)}\n${mediaTagText(RAIN)}`)
 
   it('gives the clips that the newest user message names, in text order and each one once', () => {
-    expect(messageClips([clipsReply, user('u1', 'Put @e under @d, then @c. Keep @d.')])).toStrictEqual([attached(RAIN), attached(DANCE), attached(SONG)])
+    expect(messageClips([clipsReply, user('u1', 'Put @e under @d, then @c. Keep @d.')], APP_DIR)).toStrictEqual([attached(RAIN), attached(DANCE), attached(SONG)])
   })
 
   it('gives the clips that the message holds and the clips that it names, in text order, and a clip that it holds once', () => {
     const message = user('u1', `${mediaTagText(PASTED_DANCE)}\nThe dancer of @f moves to @d, and @g sings.\n${mediaTagText(PASTED_VOICE)}`)
 
-    expect(messageClips([clipsReply, message])).toStrictEqual([attached(PASTED_DANCE), attached(DANCE), attached(PASTED_VOICE)])
+    expect(messageClips([clipsReply, message], APP_DIR)).toStrictEqual([attached(PASTED_DANCE), attached(DANCE), attached(PASTED_VOICE)])
   })
 
   it('gives a clip of an earlier user message only when the message names it', () => {
     const sections = [user('u1', `Here:\n${mediaTagText(PASTED_DANCE)}`), reply('a1', 'A dancer.')]
 
     expect([
-      messageClips([...sections, user('u2', 'Make it longer')]),
-      messageClips([...sections, user('u2', 'Make @f longer')]),
+      messageClips([...sections, user('u2', 'Make it longer')], APP_DIR),
+      messageClips([...sections, user('u2', 'Make @f longer')], APP_DIR),
     ]).toStrictEqual([[], [attached(PASTED_DANCE)]])
   })
 
@@ -657,17 +658,17 @@ describe('messageClips', () => {
       reply('a3', mediaTagText({ ...DANCE, id: 'h' })),
     ]
 
-    expect(messageClips(sections)).toStrictEqual([attached(later), attached({ ...PASTED_VOICE, id: 'e' })])
+    expect(messageClips(sections, APP_DIR)).toStrictEqual([attached(later), attached({ ...PASTED_VOICE, id: 'e' })])
   })
 
   it('reads only the newest non-empty user message', () => {
-    expect(messageClips([clipsReply, user('u1', `Use @c\n${mediaTagText(PASTED_DANCE)}`), reply('a2', 'Done.'), user('u2', 'Again'), user('u3', '')])).toStrictEqual([])
+    expect(messageClips([clipsReply, user('u1', `Use @c\n${mediaTagText(PASTED_DANCE)}`), reply('a2', 'Done.'), user('u2', 'Again'), user('u3', '')], APP_DIR)).toStrictEqual([])
   })
 
   it('gives no clip for a tag or a mention in code', () => {
     const message = user('u1', `Not \`@c\`:\n\`\`\`\n${mediaTagText(PASTED_DANCE)}\n@d\n\`\`\`\nbut @e`)
 
-    expect(messageClips([clipsReply, message])).toStrictEqual([attached(RAIN)])
+    expect(messageClips([clipsReply, message], APP_DIR)).toStrictEqual([attached(RAIN)])
   })
 
   // The ids are unique in a tab unless the user edits the text. The clip `c`
@@ -676,7 +677,7 @@ describe('messageClips', () => {
   it('gives no clip for an id that an image has', () => {
     const sections = [clipsReply, reply('a2', `![id=c](${GENERATED})`), user('u1', `Use @c and @d: ![id=d](${IMAGE})\n${mediaTagText({ ...PASTED_DANCE, id: 'c' })}`)]
 
-    expect(messageClips(sections)).toStrictEqual([])
+    expect(messageClips(sections, APP_DIR)).toStrictEqual([])
   })
 
   // A model must not choose a file of this computer that Dez then reads.
@@ -687,7 +688,7 @@ describe('messageClips', () => {
       user('u1', `${mediaTagText({ ...PASTED_DANCE, src: linked })}\nMix @f with @c`),
     ]
 
-    expect(messageClips(sections)).toStrictEqual([attached({ ...PASTED_DANCE, src: linked }), attached({ ...SONG, src: null })])
+    expect(messageClips(sections, APP_DIR)).toStrictEqual([attached({ ...PASTED_DANCE, src: linked }), attached({ ...SONG, src: null })])
   })
 })
 
@@ -921,7 +922,7 @@ describe('sectionsToStreamMessages: images of user messages', () => {
       newestUserMessage: text,
     })
     expect(sent(sections, false).imagesLeftOut).toBe(0)
-    expect(messageClips(sections)).toStrictEqual([])
+    expect(messageClips(sections, '/home/u/.config/dez')).toStrictEqual([])
   })
 
   // In a reply, a line of Dez ends the code of the model.
@@ -1449,7 +1450,7 @@ describe('sectionsToStreamMessages: a compacted conversation', () => {
     const tab = [...withImages.slice(0, 2), reply('new', '')]
     const { newestUserMessage } = sent(tab)
 
-    expect(mediaRequestInput('imageEdit', newestUserMessage, tab)).toStrictEqual({ prompt: 'Like ![id=a](image)?', images: [IMAGE], imagesLeftOut: 0, ...NO_CLIPS })
+    expect(mediaRequestInput('imageEdit', newestUserMessage, tab, {}, '/home/u/.config/dez')).toStrictEqual({ prompt: 'Like ![id=a](image)?', images: [IMAGE], imagesLeftOut: 0, ...NO_CLIPS })
   })
 
   // The notes hold messages of the user as message parts
@@ -1578,13 +1579,13 @@ describe('sectionsToStreamMessages: a compacted conversation', () => {
           { type: 'text', text: `\n${FENCE}\n\n### Final message\n\n${FENCE}\nCut this:\n${mediaTagRequestText(LINKED_CLIP)}\n${FENCE}` },
         ],
       }])
-      expect(messageClips(listed).map(({ id, src }) => ({ id, src }))).toStrictEqual([{ id: 'f', src: LINKED_CLIP.src }])
+      expect(messageClips(listed, '/home/u/.config/dez').map(({ id, src }) => ({ id, src }))).toStrictEqual([{ id: 'f', src: LINKED_CLIP.src }])
 
       // With no list, the same paths are text of a model.
       const unlisted = [partsBlock(notesText(requirements, first, final)), reply('r', '')]
       expect(JSON.stringify(sent(unlisted).messages)).not.toContain('/home/u')
       expect(sent(unlisted).messages[0]).toStrictEqual({ role: 'user', content: expect.any(String) })
-      expect(messageClips(unlisted).map(({ id, src }) => ({ id, src }))).toStrictEqual([{ id: 'f', src: null }])
+      expect(messageClips(unlisted, '/home/u/.config/dez').map(({ id, src }) => ({ id, src }))).toStrictEqual([{ id: 'f', src: null }])
     })
 
     // A message part of the notes is read by the rule of the block, where a
@@ -1593,7 +1594,7 @@ describe('sectionsToStreamMessages: a compacted conversation', () => {
     it('names in the prompt a clip whose tag line is in a fence of the newest message part, as the request sends the clip', () => {
       const final = `Dance like this:\n${FENCE}\n${mediaTagText(DANCE)}\n${FENCE}`
       const rules: ClipInputRules = { clips: { video: { use: 'reference', maxClips: 1, promptName: '@Video{n}' } } }
-      const input = (sections: Section[]) => mediaRequestInput('video', sent(sections).newestUserMessage, sections, rules)
+      const input = (sections: Section[]) => mediaRequestInput('video', sent(sections).newestUserMessage, sections, rules, '/home/u/.config/dez')
 
       expect([
         input([partsBlock(notesText('Notes.', 'Make a fox.', final)), reply('r', '')]),
@@ -1688,11 +1689,12 @@ describe('sectionsToStreamMessages: a compacted conversation', () => {
 })
 
 describe('mediaRequestInput', () => {
+  const APP_DIR = '/home/u/.config/dez'
   // The tab's sections at the start of a media reply: the reply's own
   // section is empty, so it gives no message.
   const input = (kind: MediaKind, sections: Section[], rules?: ClipInputRules) => {
     const tab = [...sections, reply('new', '')]
-    return mediaRequestInput(kind, sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false }).newestUserMessage, tab, rules)
+    return mediaRequestInput(kind, sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false, appDir: APP_DIR }).newestUserMessage, tab, rules, APP_DIR)
   }
 
   it('takes the prompt from the last user message, with each reference as its text and no path', () => {
@@ -1977,13 +1979,13 @@ describe('mediaRequestInput', () => {
 
   it('splits the last user message of a model that takes lyrics into the style and the lyrics', () => {
     const tab = [user('u1', 'Slow piano ballad\nLyrics:\nRain on the roof'), reply('new', '')]
-    const { newestUserMessage } = sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false })
+    const { newestUserMessage } = sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false, appDir: '/home/u/.config/dez' })
 
     expect([
-      mediaRequestInput('music', newestUserMessage, tab, { text: { lyrics: { required: true } } }),
+      mediaRequestInput('music', newestUserMessage, tab, { text: { lyrics: { required: true } } }, '/home/u/.config/dez'),
       // The rules of a model that takes none, and no rules.
-      mediaRequestInput('music', newestUserMessage, tab, { text: { maxPromptLength: 300 } }),
-      mediaRequestInput('music', newestUserMessage, tab),
+      mediaRequestInput('music', newestUserMessage, tab, { text: { maxPromptLength: 300 } }, '/home/u/.config/dez'),
+      mediaRequestInput('music', newestUserMessage, tab, {}, '/home/u/.config/dez'),
     ]).toStrictEqual([
       { prompt: 'Slow piano ballad', lyrics: 'Rain on the roof', images: [], imagesLeftOut: 0, ...NO_CLIPS },
       { prompt: 'Slow piano ballad\nLyrics:\nRain on the roof', images: [], imagesLeftOut: 0, ...NO_CLIPS },

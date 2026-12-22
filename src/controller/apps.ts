@@ -116,7 +116,8 @@ export default sbp('sbp/selectors/register', {
    *  an id of no image and no clip, for a font (a page gets no font), and
    *  for a file that Dez cannot read. */
   async 'dez.controller/apps/readAsset' (id: string, sections: readonly Section[]): Promise<Blob> {
-    const assets = conversationAssets(sections)
+    const appDir = await sbp('dez.native/getAppDir') as string
+    const assets = conversationAssets(sections, appDir)
     const input = inputOf(id, assets)
     if (input === null) throw new AppCallError(unknownAssetText(id, assets))
     if (input.kind === 'font') throw new AppCallError(fontNotForPageText(id))
