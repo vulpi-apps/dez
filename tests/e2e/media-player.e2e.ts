@@ -331,31 +331,40 @@ describe('media player', () => {
     return browser.execute(() => window.getSelection()?.toString() ?? '')
   }
 
-  // From now on, the page keeps a list of the blob URLs that it makes. A
+  // From now on, the page tracks the blob URLs it creates and revokes. A
   // local clip plays from a blob URL of its file, which keeps the whole
-  // file in memory until the URL is revoked. `createObjectURL` is wrapped
-  // once per page; later calls only empty the list.
+  // file in memory until `revokeObjectURL` frees it. Both `createObjectURL`
+  // and `revokeObjectURL` are wrapped once per page; later calls only reset
+  // the tracked state. Counting revokes avoids `fetch(blobUrl)`, which the
+  // built page's CSP (`connect-src 'self' asset: vulpi:`) blocks.
   async function recordBlobUrls (): Promise<void> {
     await browser.execute(() => {
-      Reflect.set(window, '__e2eBlobUrls', [])
+      Reflect.set(window, '__e2eBlobUrls', { made: 0, live: new Set<string>() })
       if (Reflect.get(window, '__e2eBlobUrlsWrapped')) return
       Reflect.set(window, '__e2eBlobUrlsWrapped', true)
       const create = URL.createObjectURL.bind(URL)
+      const revoke = URL.revokeObjectURL.bind(URL)
       URL.createObjectURL = (object: Blob | MediaSource) => {
         const url = create(object)
-        ;(Reflect.get(window, '__e2eBlobUrls') as string[]).push(url)
+        const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+        state.made += 1
+        state.live.add(url)
         return url
+      }
+      URL.revokeObjectURL = (url: string) => {
+        const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+        state.live.delete(url)
+        revoke(url)
       }
     })
   }
 
   // How many blob URLs the page made since `recordBlobUrls`, and how many
-  // of them still give their bytes (a revoked URL makes the fetch fail).
+  // of them have not been revoked yet.
   async function blobUrls (): Promise<{ made: number, live: number }> {
-    return browser.execute(async () => {
-      const urls = Reflect.get(window, '__e2eBlobUrls') as string[]
-      const live = await Promise.all(urls.map((url) => fetch(url).then(() => true, () => false)))
-      return { made: urls.length, live: live.filter(Boolean).length }
+    return browser.execute(() => {
+      const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+      return { made: state.made, live: state.live.size }
     })
   }
 
