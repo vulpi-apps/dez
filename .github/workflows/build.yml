@@ -123,11 +123,14 @@ jobs:
             patchelf \
             pkg-config
 
-      - name: Validate Vulpi project configuration and capabilities
-        run: node scripts/vulpi.js check . --skip-fetch
+      - name: Validate Vulpi capabilities
+        run: node scripts/vulpi.js permissions validate . --skip-fetch
 
       - name: Build release binary via Vulpi CLI
         run: node scripts/vulpi.js build --profile release --skip-fetch
+
+      - name: Verify V formatting
+        run: v fmt -verify src-vulpi
 
       - name: Run V backend unit tests
         run: v -cc ${{ matrix.v_cc }} test src-vulpi

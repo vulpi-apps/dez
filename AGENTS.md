@@ -396,7 +396,7 @@ Each line names a trap and the code whose comments tell it in full. Read those c
 ### App, build, and tools
 
 - **The asset protocol reads granted asset files** (`register_dez_schemes` in `src-vulpi/app_frames.v`), so the webview must never load remote code.
-- **CSP**: `vulpi.config.json` and `vulpi.capabilities.json` enforce a strict CSP (`default-src 'self'`, `script-src 'self'`, `frame-src dezapp:`, `connect-src 'self' asset:`, `object-src 'none'`, `frame-ancestors 'none'`).
+- **CSP**: `vulpi.config.json` and `vulpi.capabilities.json` enforce a strict CSP (`default-src 'self'`, `script-src 'self'`, `frame-src dezapp:`, `connect-src 'self' asset: vulpi:`, `object-src 'none'`, `frame-ancestors 'none'`).
 - **An app frame loads only from `dezapp://`**, never from the asset protocol, in an `<iframe sandbox="allow-scripts">`. Its guards are in `src-vulpi/app_frames.v`; the audit `tests/e2e/app-frames.e2e.ts` must pass after an update of WebKit or Vulpi.
 - **An app is one page**: a frame that loads a second time, or whose page is not the page of its app (a reload, a link), is closed (`src/view/apps/appFrame.ts`).
 - **`~dez.js` and `~libs` are reserved names** of the app scheme: no file of an app can have them (`src-vulpi/app_frames.v`).

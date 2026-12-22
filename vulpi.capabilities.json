@@ -89,7 +89,7 @@
       "allow_remote": false,
       "allow_insecure_http": false,
       "navigation_allowlist": [],
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset: vulpi:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'"
     }
   }
 }

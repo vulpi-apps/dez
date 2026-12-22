@@ -38,10 +38,10 @@
     "dev_origins": [
       "http://localhost:1420"
     ],
-    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'"
+    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset: vulpi:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'"
   },
   "security": {
-    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'",
+    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; connect-src 'self' asset: vulpi:; frame-src dezapp:; media-src data: blob: http: https:; object-src 'none'; frame-ancestors 'none'",
     "allow_devtools_release": true,
     "bridge_main_frame_only": true,
     "allowed_schemes": ["dezapp", "asset"],
