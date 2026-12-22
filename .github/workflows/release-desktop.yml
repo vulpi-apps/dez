@@ -502,13 +502,24 @@ jobs:
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/vulpi.js bundle --format windows --skip-fetch
-          if ($LASTEXITCODE -ne 0) { throw "vulpi bundle --format windows failed" }
-
+          # Windows has no bundled ffmpeg/ffprobe/deno sidecars in src-vulpi/binaries,
+          # so stage the portable layout directly from target/release/dez.exe without
+          # failing on non-Windows bundle.external_bins entries.
           $bundleDir = 'target\bundle'
+          if (Test-Path $bundleDir) { Remove-Item -Recurse -Force $bundleDir }
+          New-Item -ItemType Directory -Force $bundleDir | Out-Null
+          New-Item -ItemType Directory -Force "$bundleDir\resources" | Out-Null
           New-Item -ItemType Directory -Force "$bundleDir\ffmpeg" | Out-Null
           New-Item -ItemType Directory -Force "$bundleDir\deno" | Out-Null
           New-Item -ItemType Directory -Force "$bundleDir\icons" | Out-Null
+
+          if (-not (Test-Path 'target\release\dez.exe')) { throw 'Missing target\release\dez.exe' }
+          Copy-Item -Force 'target\release\dez.exe' "$bundleDir\dez.exe"
+          if (Test-Path 'target\release\WebView2Loader.dll') {
+            Copy-Item -Force 'target\release\WebView2Loader.dll' "$bundleDir\WebView2Loader.dll"
+          }
+          Copy-Item -Force 'src-vulpi\icons\icon.ico' "$bundleDir\icon.ico"
+          Copy-Item -Recurse -Force 'dist' "$bundleDir\resources\dist"
           Copy-Item -Recurse -Force 'src-vulpi\fonts' "$bundleDir\fonts"
           Copy-Item -Recurse -Force 'src-vulpi\libs' "$bundleDir\libs"
           Copy-Item -Recurse -Force 'src-vulpi\builtin-apps' "$bundleDir\builtin-apps"
