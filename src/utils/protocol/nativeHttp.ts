@@ -23,7 +23,7 @@ export interface NativeHttpResponseHead {
 }
 
 export interface NativeHttpResponse extends NativeHttpResponseHead {
-  body: number[]
+  body: Uint8Array | number[]
 }
 
 // What `dez.native/downloadAppFile` writes to its file (`DownloadRule` in
@@ -41,7 +41,7 @@ export interface NativeDownloadRule {
 // an error text or a JSON status.
 export interface NativeHttpDownload extends NativeHttpResponseHead {
   saved: boolean
-  body: number[]
+  body: Uint8Array | number[]
 }
 
 export interface NativeHttpStreamHeadersEvent {

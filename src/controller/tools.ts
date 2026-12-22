@@ -227,7 +227,8 @@ function startJob(context: ToolRunContext, callSignal: AbortSignal, tool: string
 function imageRunner(plan: ImagePlan): ToolRunner {
   return async (args, signal, context) => {
     const id = imageIdArgument(args)
-    const source = imageOf(context.sections(), id)
+    const appDir = await sbp('dez.native/getAppDir') as string
+    const source = imageOf(context.sections(), id, appDir)
 
     let file: File
     try {
@@ -395,7 +396,8 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
   audio: subcommandRunner(AUDIO_TOOL, {
     async clip (args, signal, context) {
       const id = audioClipId(args)
-      const source = audioClipOf(context.sections(), id)
+      const appDir = await sbp('dez.native/getAppDir') as string
+      const source = audioClipOf(context.sections(), id, appDir)
       const request = audioCutRequest(args)
       if (!request) return audioLengthText(id, await audioClipSeconds(source, signal))
 
@@ -512,7 +514,10 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
   // and for `invoke` of `apps`. The images and the clips of the job keep
   // the invoked model as their model mark (chat/assetModels.ts).
   async model_invoke (args, callSignal, context) {
-    const providers = await sbp('dez.provider/infos') as ProviderInfo[]
+    const [providers, appDir] = await Promise.all([
+      sbp('dez.provider/infos') as Promise<ProviderInfo[]>,
+      sbp('dez.native/getAppDir') as Promise<string>,
+    ])
     const invocationOf = () => {
       const { modelParameters, providerSettings } = sbp('dez.model/settings/snapshot') as SettingsSnapshot
       return modelInvocation(args, {
@@ -521,6 +526,7 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
         modelParameters,
         providerSettings,
         sections: context.sections(),
+        appDir,
       })
     }
     // The doc facts of a media model give its parameters, which the
@@ -560,16 +566,19 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
   // `title` makes a clip, which goes into the reply.
   video: subcommandRunner(VIDEO_TOOL, {
     async join_clips (args, callSignal, context) {
-      const call = joinClipsCall(args, context.sections())
+      const appDir = await sbp('dez.native/getAppDir') as string
+      const call = joinClipsCall(args, context.sections(), appDir)
       return startJob(context, callSignal, VIDEO_TOOL.name, (signal, report) => runJoinJob(call, signal, report), { timeoutMs: call.timeoutMs, hidesAssets: isIntermediate(args), label: videoCallLabel('join_clips', args) }, videoInputsText(call))
     },
     async ffmpeg (args, callSignal, context) {
-      const call = ffmpegCall(args, { sections: context.sections(), conversationId: context.conversationId })
+      const appDir = await sbp('dez.native/getAppDir') as string
+      const call = ffmpegCall(args, { sections: context.sections(), conversationId: context.conversationId, appDir })
       await checkWorkPaths(call, 'ffmpeg')
       return startJob(context, callSignal, VIDEO_TOOL.name, (signal, report) => runFfmpegJob(call, signal, report), { timeoutMs: call.timeoutMs, hidesAssets: isIntermediate(args), label: videoCallLabel('ffmpeg', args), command: ffmpegCommand(args) }, videoInputsText(call))
     },
     async ffprobe (args, signal, context) {
-      return runFfprobe(ffprobeCall(args, { sections: context.sections(), conversationId: context.conversationId }), signal)
+      const appDir = await sbp('dez.native/getAppDir') as string
+      return runFfprobe(ffprobeCall(args, { sections: context.sections(), conversationId: context.conversationId, appDir }), signal)
     },
     ...aliasRunners(VIDEO_ALIASES),
   }),
@@ -625,7 +634,8 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
   // within it. Code that runs longer goes on as a job of the reply, which
   // `jobs_wait` reads. A stop of the reply during the wait stops the code.
   async js_eval (args, signal, context) {
-    return runJsEval(codeRunCall(args, context.sections()), signal, context)
+    const appDir = await sbp('dez.native/getAppDir') as string
+    return runJsEval(codeRunCall(args, context.sections(), appDir), signal, context)
   },
   // The apps, the small programs that a model writes for the user
   // (appsTool.ts). Each file subcommand works on the apps (`/apps`), the
@@ -661,7 +671,8 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
     mv: (args, signal, { conversationId }) => moveAppPaths(args, signal, conversationId),
     show: (args, _signal, context) => showApp(args, context),
     async invoke (args, callSignal, context) {
-      const call = await checkedAppRun(invokeCall(args, context.sections()))
+      const appDir = await sbp('dez.native/getAppDir') as string
+      const call = await checkedAppRun(invokeCall(args, context.sections(), appDir))
       // The code of a script app calls the Dez tools with the context of
       // this call, and the jobs that its calls start are jobs of its job.
       return startJob(context, callSignal, APPS_TOOL.name, (signal, report, _reportCost, keepAsset, jobs) => (call.kind === 'ui'

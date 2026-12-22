@@ -174,6 +174,7 @@ async function readAssetFiles(
   sections: readonly Section[],
   end: number,
   found: readonly FoundAsset[],
+  appDir: string | null,
   signal: AbortSignal,
 ): Promise<{ facts: Map<string, string>, imageBytes: Map<string, number> }> {
   const carried = carriedAssetLines(sections)
@@ -193,7 +194,7 @@ async function readAssetFiles(
   // The other images: the earlier ones, the ones with no id, and a second
   // reference of an id.
   sections.slice(0, end).forEach((section, index) => {
-    for (const { path } of partsImageReferences(sectionLinkedRuleParts(section, index))) if (!notRead.has(path)) sendable.add(path)
+    for (const { path } of partsImageReferences(sectionLinkedRuleParts(section, index), appDir)) if (!notRead.has(path)) sendable.add(path)
   })
   signal.throwIfAborted()
   const imageBytes = await sbp('dez.provider/chatImageSizes', [...sendable]) as Map<string, number>
@@ -324,15 +325,16 @@ async function saveClipPictures(choices: readonly AssetChoice[], count: number, 
 export async function compactConversation(input: CompactionInput): Promise<Compaction> {
   const { sections, replySectionId, model, signal } = input
   signal.throwIfAborted()
-  const scope = compactionScope(sections, replySectionId)
+  const appDir = await sbp('dez.native/getAppDir') as string
+  const scope = compactionScope(sections, replySectionId, appDir)
   const replaced = sections.slice(0, scope.end)
-  const found = [...conversationAssets(sections).found.values()].filter((asset) => asset.section < scope.end)
-  const { facts, imageBytes } = await readAssetFiles(sections, scope.end, found, signal)
+  const found = [...conversationAssets(sections, appDir).found.values()].filter((asset) => asset.section < scope.end)
+  const { facts, imageBytes } = await readAssetFiles(sections, scope.end, found, appDir, signal)
   const { apps, fileInputs } = await readCompactionApps(replaced, new Set(found.map((asset) => asset.id)), input.conversationId, signal)
   // No request after a stop while a file was read.
   signal.throwIfAborted()
   const jobInputs = openJobInputs(input.jobs)
-  const assets = compactionAssets({ sections, scope, found, places: assetPlaces(sections, found), facts, jobInputs, fileInputs, replySections: input.replySections })
+  const assets = compactionAssets({ sections, scope, found, places: assetPlaces(sections, found, appDir), facts, jobInputs, fileInputs, replySections: input.replySections })
 
   const instruction = compactionInstruction({
     assetTable: assetTableText(assets),
@@ -384,6 +386,7 @@ export async function compactConversation(input: CompactionInput): Promise<Compa
       rule: modelFamily(reader.modelId).imageTokens,
       imageBytes,
       newId: () => crypto.randomUUID(),
+      appDir,
     })
     const used = new Set(compacted.pictures.map(({ file }) => file))
     await discardShownPictures([...clipPictures.values()].filter(({ file }) => !used.has(file)))

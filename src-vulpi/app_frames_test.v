@@ -50,6 +50,9 @@ fn test_parse_dezapp_uri_and_navigation() {
 	assert allows_navigation('vulpi://app/index.html')
 	assert allows_navigation('dezapp://localhost/dez-cuts/index.html')
 	assert allows_navigation('about:blank')
+	assert allows_navigation_with_dev('http://localhost:1420/index.html', 'http://localhost:1420')
+	assert !allows_navigation_with_dev('http://localhost:1420/index.html', '')
+	assert !allows_navigation_with_dev('http://localhost:1421/index.html', 'http://localhost:1420')
 	assert !allows_navigation('https://evil.example.com')
 	assert !allows_navigation('http://169.254.169.254/latest/meta-data/')
 }
@@ -164,4 +167,12 @@ fn test_scheme_gate_csp_and_routes() {
 	})!
 	assert trav_direct.status == 400
 	assert trav_direct.headers['Content-Security-Policy'] or { '' } == locked_policy
+
+	assert request_range_header(webview.ProtocolRequest{
+		raw_range: 'bytes=1-3'
+		range:     'bytes=0-0'
+	}) == 'bytes=1-3'
+	assert request_range_header(webview.ProtocolRequest{
+		range: 'bytes=2-5'
+	}) == 'bytes=2-5'
 }

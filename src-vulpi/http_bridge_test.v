@@ -279,3 +279,237 @@ fn test_http_stream_large_chunked_response() {
 	assert !evs.any(it.contains('"kind":"Error"')), 'unexpected stream error: ${evs}'
 	assert evs[evs.len - 1] == '{"kind":"Done"}'
 }
+
+fn test_stream_ssl_config_and_utf8_error_sanitization() {
+	old_cert_file := os.getenv('SSL_CERT_FILE')
+	defer {
+		if old_cert_file.len > 0 {
+			os.setenv('SSL_CERT_FILE', old_cert_file, true)
+		} else {
+			os.unsetenv('SSL_CERT_FILE')
+		}
+	}
+	os.unsetenv('SSL_CERT_FILE')
+	cfg := stream_ssl_connect_config()!
+	assert cfg.validate
+
+	os.setenv('SSL_CERT_FILE', '/tmp/dez_missing_ca_bundle_does_not_exist.pem', true)
+	mut missing_failed := false
+	_ := stream_ssl_connect_config() or {
+		missing_failed = true
+		cfg
+	}
+	assert missing_failed
+
+	// Invalid UTF-8 bytes must be replaced with U+FFFD cleanly before JSON quoting.
+	bad_msg := [u8(0x62), 0x61, 0x64, 0x20, 0xFF, 0xFE, 0x80, 0x21].bytestr()
+	ev := http_stream_event_error(bad_msg)
+	assert ev == '{"kind":"Error","data":"bad \uFFFD\uFFFD\uFFFD!"}'
+
+	stripped := strip_sensitive_redirect_headers({
+		'Authorization':       'Bearer secret'
+		'Proxy-Authorization': 'Basic abc'
+		'Cookie':              'sid=1'
+		'x-api-key':           'k1'
+		'X-Goog-Api-Key':      'k2'
+		'Host':                'origin-a.example'
+		'X-Keep':              'yes'
+	})
+	assert stripped.len == 1
+	assert stripped['X-Keep'] == 'yes'
+}
+
+fn test_stream_and_download_strip_sensitive_headers_on_cross_origin_redirect() {
+	tmp := setup_test_http_env('redir_headers')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut l1 := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { l1.close() or {} }
+	p1 := l1.addr()!.port()!
+
+	mut l2 := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { l2.close() or {} }
+	p2 := l2.addr()!.port()!
+
+	// 1. Cross-origin redirect in run_http_stream: l1 -> l2 (different port = different origin).
+	req2_ch := chan string{cap: 1}
+	spawn fn [mut l1, p2] () {
+		mut c := l1.accept() or { return }
+		defer { c.close() or {} }
+		mut buf := []u8{len: 4096}
+		_ = c.read(mut buf) or { 0 }
+		c.write_string('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${p2}/dest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+	}()
+	spawn fn [mut l2, req2_ch] () {
+		mut c := l2.accept() or { return }
+		defer { c.close() or {} }
+		mut buf := []u8{len: 4096}
+		n := c.read(mut buf) or { 0 }
+		req2_ch <- buf[..n].bytestr()
+		c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+	}()
+
+	mut cap := unsafe { g_test_stream_cap }
+	cap.mu.@lock()
+	cap.events.clear()
+	cap.mu.unlock()
+
+	run_http_stream(HttpStreamInput{
+		stream_id: 's-xorigin'
+		url:       'http://127.0.0.1:${p1}/start'
+		method:    'GET'
+		headers:   {
+			'Authorization':  'Bearer top-secret'
+			'Cookie':         'session=xyz'
+			'X-Api-Key':      'api-123'
+			'X-Goog-Api-Key': 'goog-456'
+			'X-Safe-Header':  'keep-me'
+		}
+	}, capture_stream_ev)
+
+	stream_req2 := (<-req2_ch).to_lower()
+	assert !stream_req2.contains('authorization:'), 'cross-origin redirect leaked Authorization'
+	assert !stream_req2.contains('cookie:'), 'cross-origin redirect leaked Cookie'
+	assert !stream_req2.contains('x-api-key:'), 'cross-origin redirect leaked X-Api-Key'
+	assert !stream_req2.contains('x-goog-api-key:'), 'cross-origin redirect leaked X-Goog-Api-Key'
+	assert stream_req2.contains('x-safe-header: keep-me')
+
+	// 2. Cross-origin redirect in download_app_file.
+	dl_req2_ch := chan string{cap: 1}
+	spawn fn [mut l1, p2] () {
+		mut c := l1.accept() or { return }
+		defer { c.close() or {} }
+		mut buf := []u8{len: 4096}
+		_ = c.read(mut buf) or { 0 }
+		c.write_string('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${p2}/file\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+	}()
+	spawn fn [mut l2, dl_req2_ch] () {
+		mut c := l2.accept() or { return }
+		defer { c.close() or {} }
+		mut buf := []u8{len: 4096}
+		n := c.read(mut buf) or { 0 }
+		dl_req2_ch <- buf[..n].bytestr()
+		c.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody') or {}
+	}()
+
+	dl := download_app_file(HttpDownloadInput{
+		request_id: 'dl-xorigin'
+		url:        'http://127.0.0.1:${p1}/dl'
+		save:       false
+		headers:    {
+			'Authorization':  'Bearer dl-secret'
+			'Cookie':         'dl=1'
+			'X-Api-Key':      'dl-key'
+			'X-Goog-Api-Key': 'dl-goog'
+			'X-Safe-Header':  'dl-keep'
+		}
+	})!
+	assert dl.status == 200
+	assert dl.body.bytestr() == 'body'
+	dl_req2 := (<-dl_req2_ch).to_lower()
+	assert !dl_req2.contains('authorization:')
+	assert !dl_req2.contains('cookie:')
+	assert !dl_req2.contains('x-api-key:')
+	assert !dl_req2.contains('x-goog-api-key:')
+	assert dl_req2.contains('x-safe-header: dl-keep')
+
+	// 3. Same-origin redirect preserves Authorization.
+	same_req2_ch := chan string{cap: 1}
+	spawn fn [mut l1, same_req2_ch] () {
+		mut c1 := l1.accept() or { return }
+		mut b1 := []u8{len: 4096}
+		_ = c1.read(mut b1) or { 0 }
+		c1.write_string('HTTP/1.1 302 Found\r\nLocation: /same-dest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		c1.close() or {}
+
+		mut c2 := l1.accept() or { return }
+		defer { c2.close() or {} }
+		mut b2 := []u8{len: 4096}
+		n2 := c2.read(mut b2) or { 0 }
+		same_req2_ch <- b2[..n2].bytestr()
+		c2.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+	}()
+
+	run_http_stream(HttpStreamInput{
+		stream_id: 's-sameorigin'
+		url:       'http://127.0.0.1:${p1}/same-start'
+		method:    'GET'
+		headers:   {
+			'Authorization': 'Bearer same-origin-token'
+		}
+	}, capture_stream_ev)
+
+	same_req2 := (<-same_req2_ch).to_lower()
+	assert same_req2.contains('authorization: bearer same-origin-token')
+}
+
+fn test_cancel_stream_no_fd_double_close_under_file_writes() {
+	tmp := setup_test_http_env('fd_race')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+
+	for iter in 0 .. 10 {
+		stream_id := 's-fd-race-${iter}'
+		url := 'http://127.0.0.1:${port}/stream-${iter}'
+
+		// Server sends headers and first SSE chunk, then blocks open until shutdown/close.
+		spawn fn [mut listener] () {
+			mut c := listener.accept() or { return }
+			defer { c.close() or {} }
+			mut req := []u8{len: 4096}
+			_ = c.read(mut req) or { 0 }
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: start\n\n') or {}
+			for {
+				mut tmp_buf := []u8{len: 64}
+				rn := c.read(mut tmp_buf) or { break }
+				if rn <= 0 {
+					break
+				}
+			}
+		}()
+
+		mut cap := unsafe { g_test_stream_cap }
+		cap.mu.@lock()
+		cap.events.clear()
+		cap.mu.unlock()
+
+		done := chan bool{cap: 1}
+		spawn fn [stream_id, url, done] () {
+			run_http_stream(HttpStreamInput{
+				stream_id: stream_id
+				url:       url
+				method:    'POST'
+				body:      '{}'
+				timeout:   5000
+			}, capture_stream_ev)
+			done <- true
+		}()
+
+		// Cancel right as the first chunk arrives while stream thread is blocked in conn.read(),
+		// and concurrently save private conversation files that could otherwise reuse the socket fd.
+		for _ in 0 .. 100 {
+			cap.mu.@lock()
+			n_ev := cap.events.len
+			cap.mu.unlock()
+			if n_ev >= 2 {
+				break
+			}
+			time.sleep(5 * time.millisecond)
+		}
+
+		assert cancel_http_stream(stream_id)
+		for f_idx in 0 .. 20 {
+			save_conversation_file('conv_${iter}_${f_idx}', '{"iter":${iter},"idx":${f_idx}}')!
+		}
+		stream_done := <-done
+		assert stream_done
+
+		cap.mu.@lock()
+		evs := cap.events.clone()
+		cap.mu.unlock()
+		assert evs.any(it.contains('"kind":"Error"') && it.to_lower().contains('cancelled')), 'expected cancelled event, got ${evs}'
+	}
+}

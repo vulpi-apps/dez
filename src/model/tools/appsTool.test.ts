@@ -101,7 +101,7 @@ describe('APPS_TOOL', () => {
       mkdir: (call) => mkdirCall(call, id),
       mv: (call) => mvCall(call, id),
       show: showCall,
-      invoke: (call) => invokeCall(call, CONVERSATION),
+      invoke: (call) => invokeCall(call, CONVERSATION, '/home/u/.config/dez'),
     }
     for (const subcommand of APPS_TOOL.subcommands) {
       expect(checkArgumentValues(subcommand, subcommand.example).ok, subcommand.name).toBe(true)

@@ -2,7 +2,7 @@ import sbp from '@sbp/sbp'
 import { watch } from 'vue'
 import { errorText, rawErrorText } from '../utils/errorText'
 import { isNewerVersion } from '../utils/version'
-import { DEZ_REPO_URL } from '../utils/dezLinks'
+import { DEZ_RELEASES_REPO_URL } from '../utils/dezLinks'
 import {
   settingsCheckForUpdates,
   settingsLastUpdateCheckAt,
@@ -40,7 +40,7 @@ async function latestReleaseStatus(): Promise<LatestReleaseStatus> {
 }
 
 function isValidReleaseUrl(url: string): boolean {
-  return url.startsWith(DEZ_REPO_URL)
+  return url.startsWith(`${DEZ_RELEASES_REPO_URL}/`)
 }
 
 function showAvailableUpdateToast(latestRelease: LatestRelease): void {
@@ -48,7 +48,7 @@ function showAvailableUpdateToast(latestRelease: LatestRelease): void {
     console.error('GitHub API returned corrupt release URL:', latestRelease.url)
     sbp('dez.ui/toast', 'app-global', {
       title: 'Update check error',
-      message: `The GitHub API named a release page outside the Dez repository ("${latestRelease.url}"), so Dez does not open it. Get the new version from ${DEZ_REPO_URL}/releases.`,
+      message: `The GitHub API named a release page outside the Dez repository ("${latestRelease.url}"), so Dez does not open it. Get the new version from ${DEZ_RELEASES_REPO_URL}/releases.`,
       variant: 'error',
     })
     return
@@ -128,7 +128,7 @@ export default sbp('sbp/selectors/register', {
         if (notifyWhenCurrent) {
           sbp('dez.ui/toast', 'app-global', {
             title: 'Update check failed',
-            message: errorText(`Dez could not get the latest version from GitHub. The network or GitHub failed: the details tell which. Try again later, or look for a new version at ${DEZ_REPO_URL}/releases.`, rawErrorText(error)),
+            message: errorText(`Dez could not get the latest version from GitHub. The network or GitHub failed: the details tell which. Try again later, or look for a new version at ${DEZ_RELEASES_REPO_URL}/releases.`, rawErrorText(error)),
             variant: 'error',
           })
         }

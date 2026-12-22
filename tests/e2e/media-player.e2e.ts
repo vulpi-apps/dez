@@ -147,10 +147,32 @@ describe('media player', () => {
 
   // Moves the pointer away to `away`, then onto the first Save control: the
   // trash of a saved clip shows only when the pointer comes to the check
-  // anew.
+  // anew. Wait for `.media-player__save` width transition to finish after
+  // leaving so the center lands inside the final 24px target.
   async function armTrash (away: Point = OFF_PLAYERS): Promise<void> {
     await movePointer(browser, away)
-    await movePointer(browser, await elementCenter(browser, '.media-player__save'))
+    await browser.execute(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    let stable: Point | null = null
+    let lastBox: string | null = null
+    await browser.waitUntil(async () => {
+      const box = await browser.execute(() => {
+        const el = document.querySelector('.media-player__save')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return {
+          key: `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`,
+          center: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+        }
+      })
+      if (!box) return false
+      if (box.key === lastBox) {
+        stable = box.center
+        return true
+      }
+      lastBox = box.key
+      return false
+    }, { timeout: 5_000, interval: 60, timeoutMsg: '.media-player__save bounds did not stabilize' })
+    await movePointer(browser, stable ?? await elementCenter(browser, '.media-player__save'))
     await waitForValue(browser, 'trash', saveLabel, 'Delete the saved file')
   }
 
@@ -309,31 +331,40 @@ describe('media player', () => {
     return browser.execute(() => window.getSelection()?.toString() ?? '')
   }
 
-  // From now on, the page keeps a list of the blob URLs that it makes. A
+  // From now on, the page tracks the blob URLs it creates and revokes. A
   // local clip plays from a blob URL of its file, which keeps the whole
-  // file in memory until the URL is revoked. `createObjectURL` is wrapped
-  // once per page; later calls only empty the list.
+  // file in memory until `revokeObjectURL` frees it. Both `createObjectURL`
+  // and `revokeObjectURL` are wrapped once per page; later calls only reset
+  // the tracked state. Counting revokes avoids `fetch(blobUrl)`, which the
+  // built page's CSP (`connect-src 'self' asset: vulpi:`) blocks.
   async function recordBlobUrls (): Promise<void> {
     await browser.execute(() => {
-      Reflect.set(window, '__e2eBlobUrls', [])
+      Reflect.set(window, '__e2eBlobUrls', { made: 0, live: new Set<string>() })
       if (Reflect.get(window, '__e2eBlobUrlsWrapped')) return
       Reflect.set(window, '__e2eBlobUrlsWrapped', true)
       const create = URL.createObjectURL.bind(URL)
+      const revoke = URL.revokeObjectURL.bind(URL)
       URL.createObjectURL = (object: Blob | MediaSource) => {
         const url = create(object)
-        ;(Reflect.get(window, '__e2eBlobUrls') as string[]).push(url)
+        const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+        state.made += 1
+        state.live.add(url)
         return url
+      }
+      URL.revokeObjectURL = (url: string) => {
+        const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+        state.live.delete(url)
+        revoke(url)
       }
     })
   }
 
   // How many blob URLs the page made since `recordBlobUrls`, and how many
-  // of them still give their bytes (a revoked URL makes the fetch fail).
+  // of them have not been revoked yet.
   async function blobUrls (): Promise<{ made: number, live: number }> {
-    return browser.execute(async () => {
-      const urls = Reflect.get(window, '__e2eBlobUrls') as string[]
-      const live = await Promise.all(urls.map((url) => fetch(url).then(() => true, () => false)))
-      return { made: urls.length, live: live.filter(Boolean).length }
+    return browser.execute(() => {
+      const state = Reflect.get(window, '__e2eBlobUrls') as { made: number, live: Set<string> }
+      return { made: state.made, live: state.live.size }
     })
   }
 

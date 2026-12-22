@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<!--
-	Tauri merges this file into the bundle's Info.plist. CFBundleIconName names
+	Vulpi merges this file into the bundle's Info.plist. CFBundleIconName names
 	the app icon in Resources/Assets.car, which scripts/build-macos-icon.js
 	compiles from icons/Dez.icon; it must match the script's iconName. macOS 26
 	draws an app icon at full size only when it comes from Assets.car.
-	CFBundleIconFile (icon.icns, set by Tauri) stays as the fallback.
+	CFBundleIconFile (icon.icns, set by Vulpi) stays as the fallback.
 	-->
 	<key>CFBundleIconName</key>
 	<string>Dez</string>

@@ -339,3 +339,14 @@ fn test_tool_stream_bridge_clamps_output_at_max_output() {
 		'{"kind":"end","data":{"kind":"outputTooLarge"}}',
 	]
 }
+
+fn test_system_runtime_read_paths_only_returns_existing_paths() {
+	paths := system_runtime_read_paths()
+	for p in paths {
+		assert os.exists(p), 'system_runtime_read_paths returned missing path: ${p}'
+	}
+	$if !windows {
+		assert '/usr/lib' in paths
+		assert '/dev/null' in paths
+	}
+}

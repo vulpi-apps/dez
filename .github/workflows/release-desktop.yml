@@ -116,7 +116,7 @@ jobs:
           - arch: x86_64
             deb_arch: amd64
             appimage_arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact: dez-linux-x86_64
             timeout-minutes: 35
@@ -138,6 +138,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
@@ -165,10 +167,14 @@ jobs:
       - name: Install Vulpi module
         run: |
           set -euo pipefail
-          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
+          VULPI_TAG="$(node -p "require('./scripts/vulpi-pin.json').vulpiTag")"
+          VULPI_REPO="$(node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
+
+      - name: Verify shipped manifests
+        run: node scripts/check-shipped-files.js
 
       - name: Install Linux GUI, WebKitGTK, and packaging dependencies
         run: |
@@ -192,8 +198,15 @@ jobs:
       - name: Install appimagetool (${{ matrix.appimage_arch }})
         run: |
           set -euo pipefail
-          url="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage"
+          arch="${{ matrix.appimage_arch }}"
+          case "$arch" in
+            x86_64) expected_sha="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
+            aarch64) expected_sha="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158" ;;
+            *) echo "Unsupported appimage_arch: $arch" >&2; exit 1 ;;
+          esac
+          url="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${arch}.AppImage"
           curl -fsSL "$url" -o /tmp/appimagetool
+          echo "${expected_sha}  /tmp/appimagetool" | sha256sum -c -
           chmod +x /tmp/appimagetool
           sudo install -m 0755 /tmp/appimagetool /usr/local/bin/appimagetool
           rm -f /tmp/appimagetool
@@ -213,7 +226,7 @@ jobs:
           done
 
       - name: Build release binary via Vulpi CLI
-        run: npx vulpi build --profile release
+        run: node scripts/vulpi.js build --profile release --skip-fetch
 
       - name: Package Linux .deb and .AppImage with runtime resources
         env:
@@ -226,10 +239,11 @@ jobs:
 
           overlay_resources() {
             local res_root="$1"
-            mkdir -p "$res_root" "$res_root/ffmpeg" "$res_root/deno"
+            mkdir -p "$res_root" "$res_root/ffmpeg" "$res_root/deno" "$res_root/icons"
             cp -R src-vulpi/fonts "$res_root/fonts"
             cp -R src-vulpi/libs "$res_root/libs"
             cp -R src-vulpi/builtin-apps "$res_root/builtin-apps"
+            cp src-vulpi/icons/128x128.png "$res_root/icons/128x128.png"
             cp src-vulpi/binaries/NOTICE.md "$res_root/ffmpeg/NOTICE.md"
             cp src-vulpi/binaries/LICENSES.txt "$res_root/ffmpeg/LICENSES.txt"
             cp src-vulpi/binaries/deno/NOTICE.md "$res_root/deno/NOTICE.md"
@@ -238,7 +252,7 @@ jobs:
           }
 
           # 1. Build .deb via Vulpi bundler, then overlay sidecars & Dez runtime resources
-          npx vulpi bundle --format deb
+          node scripts/vulpi.js bundle --format deb --skip-fetch
           deb_stage="target/package/staging"
           for tool in dez-ffmpeg dez-ffprobe dez-deno; do
             install -m 0755 "src-vulpi/binaries/${tool}" "${deb_stage}/usr/bin/${tool}"
@@ -248,8 +262,8 @@ jobs:
           deb_out="release-assets/Dez_${VERSION}_linux_${DEB_ARCH}.deb"
           dpkg-deb --build --root-owner-group "${deb_stage}" "${deb_out}"
 
-          # 2. Build .AppImage via Vulpi bundler, then overlay Dez runtime resources & repack
-          ARCH="${APPIMAGE_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 npx vulpi bundle --format appimage
+          # 2. Build .AppImage via build-linux-appimage.js, then overlay Dez runtime resources & repack
+          ARCH="${APPIMAGE_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 node scripts/build-linux-appimage.js --skip-fetch
           appdir="target/package/AppDir"
           overlay_resources "${appdir}/usr/share/dez"
           appimage_out="release-assets/Dez_${VERSION}_linux_${APPIMAGE_ARCH}.AppImage"
@@ -316,6 +330,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
@@ -343,10 +359,14 @@ jobs:
       - name: Install Vulpi module
         run: |
           set -euo pipefail
-          VULPI_TAG="$(node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version")"
+          VULPI_TAG="$(node -p "require('./scripts/vulpi-pin.json').vulpiTag")"
+          VULPI_REPO="$(node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo")"
           rm -rf ~/.vmodules/vulpi
           mkdir -p ~/.vmodules
-          git clone --depth 1 --branch "$VULPI_TAG" https://github.com/vulpi-apps/vulpi.git ~/.vmodules/vulpi
+          git clone --depth 1 --branch "$VULPI_TAG" "$VULPI_REPO" ~/.vmodules/vulpi
+
+      - name: Verify shipped manifests
+        run: node scripts/check-shipped-files.js
 
       - name: Stage sidecar binaries for Vulpi bundler
         run: |
@@ -372,9 +392,9 @@ jobs:
           node scripts/build-macos-icon.js
 
       - name: Build release binary via Vulpi CLI
-        run: npx vulpi build --profile release
+        run: node scripts/vulpi.js build --profile release --skip-fetch
 
-      - name: Package macOS .app and ad-hoc-signed .dmg
+      - name: Package macOS .app and inside-out signed .dmg
         env:
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
@@ -382,34 +402,17 @@ jobs:
           mkdir -p release-assets
 
           # 1. Materialize Dez.app via Vulpi bundler
-          npx vulpi bundle --format app
-          app_path="target/bundle/Dez.app"
-          res_root="${app_path}/Contents/Resources"
+          node scripts/vulpi.js bundle --format app --skip-fetch
 
-          # 2. Overlay Dez runtime resources
-          mkdir -p "${res_root}/ffmpeg" "${res_root}/deno"
-          cp -R src-vulpi/fonts "${res_root}/fonts"
-          cp -R src-vulpi/libs "${res_root}/libs"
-          cp -R src-vulpi/builtin-apps "${res_root}/builtin-apps"
-          cp src-vulpi/binaries/NOTICE.md "${res_root}/ffmpeg/NOTICE.md"
-          cp src-vulpi/binaries/LICENSES.txt "${res_root}/ffmpeg/LICENSES.txt"
-          cp src-vulpi/binaries/deno/NOTICE.md "${res_root}/deno/NOTICE.md"
-          cp src-vulpi/binaries/deno/LICENSES.txt "${res_root}/deno/LICENSES.txt"
-          cp LICENSE "${res_root}/LICENSE"
+          # 2. Finalize resources, sidecars, and inside-out codesigning
+          # (DenoEntitlements.plist applied ONLY to dez-deno)
+          node scripts/build-macos-app.js --app target/bundle/Dez.app
 
-          # 3. Ad-hoc sign the complete bundle with entitlements
-          codesign --force --deep --options runtime \
-            --entitlements src-vulpi/Entitlements.plist \
-            --sign - "${app_path}"
-          codesign --verify --deep --strict "${app_path}"
-
-          # 4. Create compressed DMG with /Applications symlink
-          dmg_stage="$(mktemp -d)"
-          trap 'rm -rf "$dmg_stage"' EXIT
-          cp -R "${app_path}" "${dmg_stage}/Dez.app"
-          ln -s /Applications "${dmg_stage}/Applications"
-          dmg_out="release-assets/Dez_${VERSION}_macos_aarch64.dmg"
-          hdiutil create -volname "Dez" -srcfolder "${dmg_stage}" -ov -format UDZO "${dmg_out}"
+          # 3. Create DMG via build-macos-dmg.js
+          node scripts/build-macos-dmg.js \
+            --arch aarch64 \
+            --app target/bundle/Dez.app \
+            --output "release-assets/Dez_${VERSION}_macos_aarch64.dmg"
 
       - name: Verify packaged macOS .app and .dmg outside repository
         env:
@@ -454,6 +457,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Pull Git LFS files
         uses: ./.github/actions/pull-lfs-files
@@ -477,15 +482,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vulpiTag = node -p "'v' + require('./node_modules/@vulpi-apps/cli/package.json').version"
+          $vulpiTag = node -p "require('./scripts/vulpi-pin.json').vulpiTag"
+          $vulpiRepo = node -p "require('./scripts/vulpi-pin.json').vulpiModuleRepo"
           $vmods = Join-Path $env:USERPROFILE '.vmodules'
           New-Item -ItemType Directory -Force $vmods | Out-Null
           $target = Join-Path $vmods 'vulpi'
           if (Test-Path $target) { Remove-Item $target -Force -Recurse }
-          git clone --depth 1 --branch $vulpiTag https://github.com/vulpi-apps/vulpi.git $target
+          git clone --depth 1 --branch $vulpiTag $vulpiRepo $target
+
+      - name: Verify shipped manifests
+        run: node scripts/check-shipped-files.js
 
       - name: Build release binary via Vulpi CLI
-        run: npx vulpi build --profile release
+        run: node scripts/vulpi.js build --profile release --skip-fetch
 
       - name: Package Windows portable bundle with runtime resources
         shell: pwsh
@@ -493,15 +502,17 @@ jobs:
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          npx vulpi bundle --format windows
+          node scripts/vulpi.js bundle --format windows --skip-fetch
           if ($LASTEXITCODE -ne 0) { throw "vulpi bundle --format windows failed" }
 
           $bundleDir = 'target\bundle'
           New-Item -ItemType Directory -Force "$bundleDir\ffmpeg" | Out-Null
           New-Item -ItemType Directory -Force "$bundleDir\deno" | Out-Null
+          New-Item -ItemType Directory -Force "$bundleDir\icons" | Out-Null
           Copy-Item -Recurse -Force 'src-vulpi\fonts' "$bundleDir\fonts"
           Copy-Item -Recurse -Force 'src-vulpi\libs' "$bundleDir\libs"
           Copy-Item -Recurse -Force 'src-vulpi\builtin-apps' "$bundleDir\builtin-apps"
+          Copy-Item -Force 'src-vulpi\icons\128x128.png' "$bundleDir\icons\128x128.png"
           Copy-Item -Force 'src-vulpi\binaries\NOTICE.md' "$bundleDir\ffmpeg\NOTICE.md"
           Copy-Item -Force 'src-vulpi\binaries\LICENSES.txt' "$bundleDir\ffmpeg\LICENSES.txt"
           Copy-Item -Force 'src-vulpi\binaries\deno\NOTICE.md' "$bundleDir\deno\NOTICE.md"
@@ -545,7 +556,7 @@ jobs:
       - version-check
       - e2e
     if: always() && needs.version-check.result == 'success' && needs.version-check.outputs.dry_run != 'true' && github.event_name == 'push' && (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
-    timeout-minutes: 4
+    timeout-minutes: 20
     environment: Default
     permissions:
       contents: read
@@ -613,6 +624,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     env:
       NODE_OPTIONS: --use-openssl-ca
@@ -684,7 +697,7 @@ jobs:
             echo "## Dez Release Pipeline Summary (${TAG_NAME})"
             echo ""
             if [ "$DRY_RUN" = "true" ]; then
-              echo "**Mode:** Safe Rehearsal (\`dry_run=true\`) — no public GitHub Release published."
+              echo "**Mode:** Safe Rehearsal (\`dry_run=true\`) - no public GitHub Release published."
             else
               echo "**Mode:** Production Release (\`dry_run=false\`)."
             fi
@@ -704,6 +717,13 @@ jobs:
           name: release-checksums
           path: release-assets/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Attest release artifact build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/Dez_*
+            release-assets/SHA256SUMS.txt
 
       - name: Download release notes artifact
         if: needs.version-check.outputs.dry_run != 'true' && github.event_name == 'push' && needs.release-notes.outputs.release-exists != 'true'

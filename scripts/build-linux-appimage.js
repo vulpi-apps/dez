@@ -48,9 +48,9 @@ if (spawnSync('patchelf', ['--version'], { stdio: 'ignore' }).error) {
 }
 
 const result = spawnSync(
-  'vulpi',
-  ['bundle', '--format', 'appimage', ...process.argv.slice(2)],
+  process.execPath,
+  ['scripts/vulpi.js', 'bundle', '--format', 'appimage', ...process.argv.slice(2)],
   { stdio: 'inherit', env }
 );
-if (result.error) console.error('build-linux-appimage: could not run vulpi:', result.error);
+if (result.error) console.error('build-linux-appimage: could not run scripts/vulpi.js:', result.error);
 process.exit(result.status ?? 1);

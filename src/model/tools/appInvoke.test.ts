@@ -40,8 +40,10 @@ import { SHIPPED_FONTS } from './videoFonts'
 
 const NOT_STARTED = 'Dez started no job.'
 
+const APP_DIR = '/home/u/.config/dez'
+
 function invoke(parameters: Record<string, unknown>, sections = CONVERSATION) {
-  return invokeCall(appsArgs('invoke', parameters), sections)
+  return invokeCall(appsArgs('invoke', parameters), sections, APP_DIR)
 }
 
 describe('invokeCall', () => {
@@ -110,32 +112,32 @@ describe('invokeCall', () => {
 
 describe('codeRunCall', () => {
   it('gives the code and its time limit, with each input once, in the order of the call', () => {
-    const call = codeRunCall({ code: 'return 1', inputs: '@c @a, @c @g', timeout_seconds: 20 }, FONT_CONVERSATION)
+    const call = codeRunCall({ code: 'return 1', inputs: '@c @a, @c @g', timeout_seconds: 20 }, FONT_CONVERSATION, APP_DIR)
 
     expect([call.code, call.timeoutMs]).toStrictEqual(['return 1', 20_000])
     expect(call.inputs.map(({ id, name }) => [id, name])).toStrictEqual([['c', 'c.webm'], ['a', 'a.jpg'], ['g', 'g.ttf']])
-    expect(codeRunCall({ code: 'return 1' }, CONVERSATION).inputs).toStrictEqual([])
+    expect(codeRunCall({ code: 'return 1' }, CONVERSATION, APP_DIR).inputs).toStrictEqual([])
   })
 
   it('refuses a word of `inputs` that is no id, and an id of no image, no clip, and no font, and runs nothing', () => {
-    const noId = refusal(() => codeRunCall({ code: 'return 1', inputs: '@a red.jpg' }, CONVERSATION))
+    const noId = refusal(() => codeRunCall({ code: 'return 1', inputs: '@a red.jpg' }, CONVERSATION, APP_DIR))
     expect(noId).toContain('"red.jpg"')
     expect(noId).toContain('Dez ran nothing.')
 
-    const unknown = refusal(() => codeRunCall({ code: 'return 1', inputs: '@z' }, CONVERSATION))
+    const unknown = refusal(() => codeRunCall({ code: 'return 1', inputs: '@z' }, CONVERSATION, APP_DIR))
     expect(unknown).toContain('@z names no image, no clip, and no font')
     expect(unknown).toContain('Dez ran nothing.')
   })
 
   it('refuses a call with no code', () => {
-    expect(refusal(() => codeRunCall({ inputs: '@a' }, CONVERSATION))).toContain('`code`')
+    expect(refusal(() => codeRunCall({ inputs: '@a' }, CONVERSATION, APP_DIR))).toContain('`code`')
   })
 })
 
 // The run of a call of the alias `tool name` with `args`, in CONVERSATION:
 // the image @a, the audio clip @b, the video clips @c and @d.
 function aliasCall(tool: 'audio' | 'video', name: string, args: Record<string, string | number>, sections = CONVERSATION): InvokeCall {
-  return aliasInvokeCall(aliasOf(tool, name), args, sections)
+  return aliasInvokeCall(aliasOf(tool, name), args, sections, APP_DIR)
 }
 
 const inputIds = (call: InvokeCall) => call.inputs.map(({ id }) => id)
@@ -418,7 +420,7 @@ describe('codeRunDescription', () => {
   const folders = { run: '/home/u/.cache/dez/work/w1', work: '/home/u/.config/dez/work/c1', fonts: '/usr/lib/dez/fonts' }
 
   it('tells the copy of each input, the output folder, the work folder, and the fonts, with no app', () => {
-    const call = codeRunCall({ code: 'return 1', inputs: '@c @a @g' }, FONT_CONVERSATION)
+    const call = codeRunCall({ code: 'return 1', inputs: '@c @a @g' }, FONT_CONVERSATION, APP_DIR)
 
     expect(JSON.parse(codeRunDescription(call, folders))).toStrictEqual({
       kind: 'code',

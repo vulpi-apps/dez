@@ -599,3 +599,37 @@ describe('the height of an image that was not drawn yet', () => {
     expect(drawnAssetHeights(images)).toStrictEqual([['a', 2 * IMAGE_MAX_HEIGHT_PX], ['b', 2 * IMAGE_MAX_HEIGHT_PX]])
   })
 })
+
+describe('appDir scoping in renderedImages (FE-1)', () => {
+  const APP_DIR = '/home/u/.config/dez'
+  const OUTSIDE = '/home/u/site/assets/images/logo.png'
+  const fakeRef = `![id=zz](${OUTSIDE})`
+  const realRef = `![id=aa](${RED})`
+
+  it('does not render stored-form paths outside appDir in agent sections, while keeping user-linked and real stored images', () => {
+    const state = EditorState.create({
+      doc: joinSections([fakeRef, `${fakeRef}\n${realRef}`]),
+      extensions: [
+        markdownImages(APP_DIR),
+        sectionsField.init(() => [{ id: 's0', role: 'user' }, { id: 's1', role: 'agent' }]),
+      ],
+    })
+    expect(renderedImages(state).map((img) => ({ path: img.path, id: img.id, linked: img.linked }))).toStrictEqual([
+      { path: OUTSIDE, id: 'zz', linked: true },
+      { path: RED, id: 'aa', linked: false },
+    ])
+  })
+
+  it('fails closed for unlinked stored images in agent sections when appDir is null', () => {
+    const state = EditorState.create({
+      doc: joinSections([fakeRef, realRef]),
+      extensions: [
+        markdownImages(null),
+        sectionsField.init(() => [{ id: 's0', role: 'user' }, { id: 's1', role: 'agent' }]),
+      ],
+    })
+    expect(renderedImages(state).map((img) => ({ path: img.path, id: img.id, linked: img.linked }))).toStrictEqual([
+      { path: OUTSIDE, id: 'zz', linked: true },
+    ])
+  })
+})

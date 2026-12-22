@@ -4,6 +4,7 @@ import { assetModel } from '../../model/chat/assetModels'
 import { COMPACTION_END_LINE } from '../../model/chat/compaction'
 import { SENTINEL_CHAR } from '../../model/chat/content'
 import { findHiddenAssets, findKeptAssets, type ChipSection, type HiddenAsset, type HiddenAssetOwner } from '../../model/chat/hiddenAssets'
+import { resolvedAppDir } from './images'
 import { IMAGE_HIDDEN_KEY, IMAGE_KEPT_KEY } from '../../model/chat/images'
 import { MEDIA_HIDDEN_ATTRIBUTE, MEDIA_KEPT_ATTRIBUTE } from '../../model/chat/mediaTags'
 import type { ModelRef } from '../../model/chat/types'
@@ -184,8 +185,9 @@ function findHiddenAssetsInDoc(state: EditorState): HiddenAssetsInDoc {
   // Most docs have none.
   if (blockEnd === 0 && !texts.some(({ key }) => holdsHidingMark(key))) return NOTHING_HIDDEN
   const sections = texts.map(({ key }) => chipSectionOf(key, blockEnd))
-  const kept = findKeptAssets(sections)
-  const ofJobs = findHiddenAssets(sections)
+  const appDir = resolvedAppDir(state)
+  const kept = findKeptAssets(sections, appDir)
+  const ofJobs = findHiddenAssets(sections, appDir)
   const assets: HiddenDocAsset[] = []
   const rowStarts = tableRowStarts(state)
   texts.forEach(({ section, from: offset }, index) => {

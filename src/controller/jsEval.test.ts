@@ -80,7 +80,7 @@ sbp('sbp/selectors/register', {
 
 // The checked call of `code`, with the more arguments `more`.
 function codeCall(more: Record<string, unknown> = {}): CodeRunCall {
-  return codeRunCall({ code: 'return 1 + 1', ...more }, CONVERSATION)
+  return codeRunCall({ code: 'return 1 + 1', ...more }, CONVERSATION, APP_DIR)
 }
 
 // The context of the call: the tab holds `CONVERSATION`.

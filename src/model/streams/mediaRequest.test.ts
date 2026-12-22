@@ -32,10 +32,12 @@ const references = (maxImages: number, maxAudio: number, maxVideo: number, names
   },
 })
 
+const APP_DIR = '/home/u/.config/dez'
+
 // The request of a `model_invoke` call with `prompt` in the conversation,
 // and why it does not go.
 function invoked(kind: MediaKind, prompt: string, rules: ClipInputRules = {}, facts: Pick<ModelInfo, 'imageInput' | 'learnedImageLimit'> = {}) {
-  const source = promptRequestSource(prompt, conversationAssets(CONVERSATION))
+  const source = promptRequestSource(prompt, conversationAssets(CONVERSATION, APP_DIR))
   const input = preparedMediaRequest(kind, source, rules)
   return { input, problem: promptRequestProblem('Model', kind, { ...rules, ...facts }, rules.images, source, input) }
 }
@@ -43,7 +45,7 @@ function invoked(kind: MediaKind, prompt: string, rules: ClipInputRules = {}, fa
 // The request of a user message with `text` after the conversation.
 function submitted(kind: MediaKind, text: string, rules: ClipInputRules = {}) {
   const tab = [...CONVERSATION, user('u2', text), reply('new', '')]
-  return mediaRequestInput(kind, sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false }).newestUserMessage, tab, rules)
+  return mediaRequestInput(kind, sectionsToStreamMessages(tab, model, { sendImages: true, sendTools: false, appDir: APP_DIR }).newestUserMessage, tab, rules, APP_DIR)
 }
 
 describe('conversationAssets', () => {
@@ -54,7 +56,7 @@ describe('conversationAssets', () => {
       user('u2', `![id=b](${GENERATED})\n${mediaTagText(newerSong)}\n${mediaTagText({ ...DANCE, id: 'a' })}`),
     ]
 
-    const { images, clips, found } = conversationAssets(sections)
+    const { images, clips, found } = conversationAssets(sections, APP_DIR)
 
     expect([...images]).toStrictEqual([['b', GENERATED], ['a', GENERATED]])
     expect([...clips]).toStrictEqual([['c', attached(newerSong)], ['d', attached(DANCE)], ['e', attached(RAIN)]])
@@ -72,7 +74,7 @@ describe('conversationAssets', () => {
     const font = (id: string) => fontTagText({ id, type: 'font/ttf', src: `/home/u/.config/dez/assets/fonts/${id}.ttf`, name: 'Foco Bold', other: [] })
     const sections = [...CONVERSATION, user('u2', `${font('f')}\n${font('a')}\n${font('c')}`)]
 
-    const { found } = conversationAssets(sections)
+    const { found } = conversationAssets(sections, APP_DIR)
 
     expect(Array.from(found.values(), ({ id, kind, section }) => [id, kind, sections[section].id])).toStrictEqual([
       ['b', 'image', 'u1'],
@@ -90,17 +92,32 @@ describe('conversationAssets', () => {
     const linkedClip: MediaTagData = { ...SONG, id: 'h', src: '/home/u/Music/song.mp3' }
     const text = `![id=g](${LINKED})\n${mediaTagText(linkedClip)}`
 
-    const fromUser = conversationAssets([user('u1', text)])
-    const fromAgent = conversationAssets([reply('a1', text)])
+    const fromUser = conversationAssets([user('u1', text)], APP_DIR)
+    const fromAgent = conversationAssets([reply('a1', text)], APP_DIR)
 
     expect([fromUser.images.get('g'), fromUser.clips.get('h')?.src]).toStrictEqual([LINKED, '/home/u/Music/song.mp3'])
     expect([fromAgent.images.get('g'), fromAgent.clips.get('h')?.src]).toStrictEqual([undefined, null])
+  })
+
+  it('ignores stored-form image paths outside appDir in agent sections (FE-1)', () => {
+    const outsideStoredForm = '/home/u/site/assets/images/logo.png'
+    const text = `![id=zz](${outsideStoredForm})\n![id=ok](${GENERATED})`
+
+    const fromAgent = conversationAssets([reply('a1', text)], APP_DIR)
+    const fromAgentNullAppDir = conversationAssets([reply('a1', text)], null)
+    const fromUser = conversationAssets([user('u1', text)], APP_DIR)
+
+    expect([...fromAgent.images]).toStrictEqual([['ok', GENERATED]])
+    expect(fromAgent.found.has('zz')).toBe(false)
+    expect([...fromAgentNullAppDir.images]).toStrictEqual([])
+    expect([...fromUser.images]).toStrictEqual([['zz', outsideStoredForm], ['ok', GENERATED]])
+    expect(fromUser.found.get('zz')).toMatchObject({ kind: 'image', reference: { path: outsideStoredForm, linked: true } })
   })
 })
 
 describe('promptRequestSource', () => {
   it('takes each image and clip that the prompt names with @id, in text order and each one once, at its first mention', () => {
-    const source = promptRequestSource('Make @a dance like @d to @c. Keep @a sharp, @everyone and @z.', conversationAssets(CONVERSATION))
+    const source = promptRequestSource('Make @a dance like @d to @c. Keep @a sharp, @everyone and @z.', conversationAssets(CONVERSATION, APP_DIR))
 
     expect(source).toStrictEqual({
       parts: [
@@ -118,7 +135,7 @@ describe('promptRequestSource', () => {
         { type: 'text', text: '. Keep @a sharp, @everyone and @z.' },
       ],
       clips: [attached(DANCE), attached(SONG)],
-      pathsById: conversationAssets(CONVERSATION).images,
+      pathsById: conversationAssets(CONVERSATION, APP_DIR).images,
       rule: 'user',
       inputs: [{ id: 'a', kind: 'image' }, { id: 'd', kind: 'video' }, { id: 'c', kind: 'audio' }],
       unknownIds: ['everyone', 'z'],
@@ -129,7 +146,7 @@ describe('promptRequestSource', () => {
   // No request takes a font: model_invoke refuses it with its own text.
   it('tells the fonts that the prompt names apart from the ids that name nothing, and sends neither', () => {
     const font = fontTagText({ id: 'f', type: 'font/ttf', src: '/home/u/.config/dez/assets/fonts/k3x9.ttf', name: 'Foco Bold', other: [] })
-    const source = promptRequestSource('A sign of @a in @f, as @f and @z.', conversationAssets([...CONVERSATION, user('u2', font)]))
+    const source = promptRequestSource('A sign of @a in @f, as @f and @z.', conversationAssets([...CONVERSATION, user('u2', font)], APP_DIR))
 
     expect(source.fontIds).toStrictEqual(['f'])
     expect(source.unknownIds).toStrictEqual(['z'])
@@ -140,7 +157,7 @@ describe('promptRequestSource', () => {
   it('reads no image reference and no media tag of the prompt as an input, and keeps no path of them', () => {
     const prompt = `Edit ![id=b](${LINKED}) and ![id=b](${PASTED})\n<dez:audio id="c" type="audio/mpeg" src="/home/u/.cache/dez/media/s1.mp3"/>`
 
-    const { parts, clips, inputs } = promptRequestSource(prompt, conversationAssets(CONVERSATION))
+    const { parts, clips, inputs } = promptRequestSource(prompt, conversationAssets(CONVERSATION, APP_DIR))
 
     expect({ parts, clips, inputs }).toStrictEqual({
       parts: [{ type: 'text', text: 'Edit ![id=b](image) and ![id=b](image)\n<dez:audio id="c" type="audio/mpeg" src="audio"/>' }],

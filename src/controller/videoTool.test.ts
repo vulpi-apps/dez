@@ -653,7 +653,7 @@ describe('runJoinJob', () => {
   }
 
   it('reads each clip once, and joins clips whose streams match from a list file, with no new encode', async () => {
-    const call = joinClipsCall({ clips: '@a @b @a', timeout_seconds: 45 }, CLIPS)
+    const call = joinClipsCall({ clips: '@a @b @a', timeout_seconds: 45 }, CLIPS, APP_DIR)
     const plan = joinPlan(['a.webm', 'b.webm', 'a.webm'].map((name) => ({ name, facts })))
     native.program = probing({ 'a.webm': probeOutput([VP9]), 'b.webm': probeOutput([VP9]) })
     native.folderFiles = ['a.webm', 'b.webm', 'list.txt', 'joined.webm', 'other.mp4']
@@ -681,7 +681,7 @@ describe('runJoinJob', () => {
   })
 
   it('encodes clips whose streams do not match again, with no list file', async () => {
-    const call = joinClipsCall({ clips: '@a @b' }, CLIPS)
+    const call = joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR)
     const withSound = clipFacts(probeOutput([{ ...VP9, width: 64 }, OPUS])) as ClipFacts
     const plan = joinPlan([{ name: 'a.webm', facts }, { name: 'b.webm', facts: withSound }])
     native.program = probing({ 'a.webm': probeOutput([VP9]), 'b.webm': probeOutput([{ ...VP9, width: 64 }, OPUS]) })
@@ -704,7 +704,7 @@ describe('runJoinJob', () => {
     native.program = probing({ 'a.webm': long, 'b.webm': long })
     native.folderFiles = ['a.webm', 'b.webm', 'list.txt', 'joined.webm']
 
-    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report)
+    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report)
 
     expect(outcome).toMatchObject({ text: 'Joined the 2 clips into one clip with no new encode: their streams match.', isError: false })
     expect(outcome.assets).toHaveLength(1)
@@ -714,7 +714,7 @@ describe('runJoinJob', () => {
     const end: BundledToolEnd = { kind: 'exited', code: 1 }
     native.program = writes('stderr', `${CACHE_DIR}/work/x/a.webm: Invalid data found when processing input\n`, end)
 
-    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report))
+    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report))
 
     expect(refusal).toBe(joinProbeFailedText('a', end, '/home/…'))
     expect(native.runs).toHaveLength(1)
@@ -724,7 +724,7 @@ describe('runJoinJob', () => {
   it('joins nothing when the file of a clip holds no picture', async () => {
     native.program = probing({ 'a.webm': probeOutput([VP9]), 'b.webm': probeOutput([OPUS]) })
 
-    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report))
+    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report))
 
     expect(refusal).toBe(joinNoVideoText('b'))
     expect(native.runs.map(({ run }) => run.tool)).toStrictEqual(['dez-ffprobe', 'dez-ffprobe'])
@@ -734,7 +734,7 @@ describe('runJoinJob', () => {
     native.program = probing({ 'a.webm': probeOutput([VP9]), 'b.webm': probeOutput([VP9]) })
     native.folderFiles = ['a.webm', 'b.webm', 'list.txt', 'other.mp4']
 
-    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report)
+    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report)
 
     expect(outcome).toMatchObject({ isError: true, assets: [] })
     expect(outcome.text).toContain('it made no clip that Dez can store')
@@ -746,7 +746,7 @@ describe('runJoinJob', () => {
     native.folderFiles = ['a.webm', 'b.webm', 'list.txt', 'joined.webm']
     native.folderFileSize = MAX_SAVED_CLIP_BYTES + 1
 
-    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report)
+    const outcome = await runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report)
 
     expect(outcome).toMatchObject({ isError: true, assets: [] })
     expect(outcome.text).toContain('it made no clip that Dez can store. Dez did not keep joined.webm (it is larger than')
@@ -757,7 +757,7 @@ describe('runJoinJob', () => {
     native.program = probing({ 'a.webm': probeOutput([VP9]), 'b.webm': probeOutput([VP9]) })
     native.saveAppFile = async () => { throw new Error(`${CACHE_DIR}: the disk is full`) }
 
-    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS), running(), report))
+    const refusal = await refusalOf(runJoinJob(joinClipsCall({ clips: '@a @b' }, CLIPS, APP_DIR), running(), report))
 
     expect(refusal).toBe(programNotStartedText('ffmpeg', 'video'))
     expect(native.runs.map(({ run }) => run.tool)).toStrictEqual(['dez-ffprobe', 'dez-ffprobe'])

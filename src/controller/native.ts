@@ -1,7 +1,6 @@
 import sbp from '@sbp/sbp'
-import { Channel, invoke, invokeBinary, paths } from '@vulpi-apps/api'
+import { Channel, invoke, invokeBinary } from '@vulpi-apps/api'
 import { save, type SaveDialogOptions } from '@vulpi-apps/plugin-dialog'
-import { writeTextFile } from '@vulpi-apps/plugin-fs'
 import type {
   NativeDownloadRule,
   NativeHttpBody,
@@ -27,13 +26,78 @@ import type {
 } from './nativeTypes'
 import { holdingCachePath } from './cacheHolds'
 
-function parseCommandResult<T> (raw: unknown): T {
+function decodeJsonValue<T> (raw: unknown, command: string): T {
   if (typeof raw !== 'string') return raw as T
   try {
     return JSON.parse(raw) as T
-  } catch {
-    return raw as T
+  } catch (error) {
+    throw new Error(`Invalid JSON response from ${command}`, { cause: error })
   }
+}
+
+function decodeJsonObject<T extends object> (raw: unknown, command: string): T {
+  const val = decodeJsonValue<unknown>(raw, command)
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    throw new Error(`Unexpected response from ${command}: expected object`)
+  }
+  return val as T
+}
+
+function decodeJsonArray<T> (raw: unknown, command: string): T[] {
+  const val = decodeJsonValue<unknown>(raw, command)
+  if (!Array.isArray(val)) {
+    throw new Error(`Unexpected response from ${command}: expected array`)
+  }
+  return val as T[]
+}
+
+function unwrapJsonString (raw: string): string {
+  if (raw.trimStart().startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed === 'string') return parsed
+    } catch {
+      // Plain unquoted string that happens to start with `"`.
+    }
+  }
+  return raw
+}
+
+function decodeString (raw: unknown, command: string): string {
+  if (typeof raw === 'string') return unwrapJsonString(raw)
+  throw new Error(`Unexpected response from ${command}: expected string`)
+}
+
+function decodeNullableString (raw: unknown, command: string): string | null {
+  if (raw === null || raw === 'null') return null
+  if (typeof raw === 'string') return unwrapJsonString(raw)
+  throw new Error(`Unexpected response from ${command}: expected string or null`)
+}
+
+function decodeStringArray (raw: unknown, command: string): string[] {
+  return decodeJsonArray<unknown>(raw, command).map((item) => {
+    if (typeof item !== 'string') {
+      throw new Error(`Unexpected response from ${command}: expected string array`)
+    }
+    return item
+  })
+}
+
+function decodeBoolean (raw: unknown, command: string): boolean {
+  if (typeof raw === 'boolean') return raw
+  if (raw === 'true') return true
+  if (raw === 'false') return false
+  throw new Error(`Unexpected response from ${command}: expected boolean`)
+}
+
+function decodeNullableNumber (raw: unknown, command: string): number | null {
+  if (raw === null || raw === 'null') return null
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  throw new Error(`Unexpected response from ${command}: expected number or null`)
 }
 
 function serializeHttpBody (body?: NativeHttpBody): NativeHttpBody | undefined {
@@ -56,24 +120,45 @@ function normalizeHttpHeaders (rawHeaders: unknown): NativeHttpHeaders {
   return out
 }
 
-function normalizeHttpBodyBytes (rawBody: unknown): number[] {
-  if (Array.isArray(rawBody)) return rawBody
-  if (rawBody instanceof Uint8Array) return Array.from(rawBody)
-  if (typeof rawBody === 'string') return Array.from(new TextEncoder().encode(rawBody))
-  return []
+function decodeBase64Bytes (b64: string): Uint8Array {
+  const binary = atob(b64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+  return out
+}
+
+function decodeHttpResponseBody (rawBody: unknown): Uint8Array {
+  if (rawBody instanceof Uint8Array) return rawBody
+  if (rawBody instanceof ArrayBuffer) return new Uint8Array(rawBody)
+  if (typeof rawBody === 'string') return new TextEncoder().encode(rawBody)
+  if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && 'base64' in rawBody && typeof rawBody.base64 === 'string') {
+    return decodeBase64Bytes(rawBody.base64)
+  }
+  if (Array.isArray(rawBody)) return new Uint8Array(rawBody)
+  return new Uint8Array(0)
 }
 
 async function bytesFromInvokeResult (raw: unknown): Promise<Uint8Array> {
   if (raw instanceof Uint8Array) return raw
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
-  const parsed = parseCommandResult<unknown>(raw)
-  if (parsed instanceof Uint8Array) return parsed
-  if (parsed instanceof ArrayBuffer) return new Uint8Array(parsed)
-  if (Array.isArray(parsed)) return new Uint8Array(parsed)
-  if (typeof parsed === 'string' && parsed.startsWith('vulpi://ipc-bin/')) {
-    const resp = await fetch(parsed)
-    if (!resp.ok) throw new Error(`Failed to fetch binary payload (HTTP ${resp.status})`)
-    return new Uint8Array(await resp.arrayBuffer())
+  if (Array.isArray(raw)) return new Uint8Array(raw)
+  if (typeof raw === 'string') {
+    const unwrapped = unwrapJsonString(raw).trim()
+    if (unwrapped.startsWith('vulpi://ipc-bin/') || /^https?:\/\/vulpi\.localhost\/ipc-bin\//i.test(unwrapped)) {
+      const bridge = typeof window !== 'undefined' ? Reflect.get(window, '__vulpi__') : undefined
+      const frameToken = typeof window !== 'undefined'
+        ? (Reflect.get(window, '__vulpi_frame_token__') ?? (bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'frameToken') : undefined))
+        : undefined
+      const resp = await fetch(
+        unwrapped,
+        typeof frameToken === 'string' && frameToken.length > 0 ? { headers: { 'X-Vulpi-Frame-Token': frameToken } } : undefined,
+      )
+      if (!resp.ok) throw new Error(`Failed to fetch binary payload (HTTP ${resp.status})`)
+      return new Uint8Array(await resp.arrayBuffer())
+    }
+    if (unwrapped.startsWith('[')) {
+      return new Uint8Array(decodeJsonArray<number>(unwrapped, 'load_app_file_bytes'))
+    }
   }
   throw new Error('Unexpected binary response from load_app_file_bytes')
 }
@@ -85,11 +170,11 @@ sbp('sbp/selectors/unsafe', ['dez.native/userIdleMs'])
 
 export default sbp('sbp/selectors/register', {
   async 'dez.native/getProviderSecret' (providerId: string): Promise<string | null> {
-    return parseCommandResult<string | null>(await invoke<unknown>('get_provider_secret', { providerId }))
+    return decodeNullableString(await invoke<unknown>('get_provider_secret', { providerId }), 'get_provider_secret')
   },
 
   async 'dez.native/getCopilotChatToken' (): Promise<CopilotChatToken> {
-    return parseCommandResult<CopilotChatToken>(await invoke<unknown>('get_copilot_chat_token'))
+    return decodeJsonObject<CopilotChatToken>(await invoke<unknown>('get_copilot_chat_token'), 'get_copilot_chat_token')
   },
 
   async 'dez.native/saveProviderSecret' (providerId: string, secret: string): Promise<void> {
@@ -101,11 +186,11 @@ export default sbp('sbp/selectors/register', {
   },
 
   async 'dez.native/getConfiguredProviderIds' (): Promise<string[]> {
-    return parseCommandResult<string[]>(await invoke<unknown>('get_configured_provider_ids'))
+    return decodeStringArray(await invoke<unknown>('get_configured_provider_ids'), 'get_configured_provider_ids')
   },
 
   async 'dez.native/httpRequest' (request: NativeHttpRequest): Promise<NativeHttpResponse> {
-    const raw = parseCommandResult<{
+    const raw = decodeJsonObject<{
       status: number
       statusText?: string
       headers: unknown
@@ -116,12 +201,12 @@ export default sbp('sbp/selectors/register', {
       headers: request.headers ?? {},
       ...(request.body !== undefined ? { body: serializeHttpBody(request.body) } : {}),
       ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
-    }))
+    }), 'http_request')
     return {
       status: raw.status,
       ...(raw.statusText !== undefined ? { statusText: raw.statusText } : {}),
       headers: normalizeHttpHeaders(raw.headers),
-      body: normalizeHttpBodyBytes(raw.body),
+      body: decodeHttpResponseBody(raw.body),
     }
   },
 
@@ -152,7 +237,7 @@ export default sbp('sbp/selectors/register', {
   // ones of the model layer too.
   'dez.native/downloadAppFile' (request: NativeHttpRequest, requestId: string, file: AppFileRef, rule: NativeDownloadRule): Promise<NativeHttpDownload> {
     const download = async (): Promise<NativeHttpDownload> => {
-      const raw = parseCommandResult<{
+      const raw = decodeJsonObject<{
         status: number
         statusText?: string
         headers: unknown
@@ -170,24 +255,24 @@ export default sbp('sbp/selectors/register', {
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         maxBytes: rule.maxBytes,
         ...(rule.contentTypes ? { contentTypes: rule.contentTypes } : {}),
-      }))
+      }), 'download_app_file')
       return {
         status: raw.status,
         ...(raw.statusText !== undefined ? { statusText: raw.statusText } : {}),
         headers: normalizeHttpHeaders(raw.headers),
         saved: raw.saved,
-        body: normalizeHttpBodyBytes(raw.body),
+        body: decodeHttpResponseBody(raw.body),
       }
     }
     return file.root === 'cache' ? holdingCachePath(file.path, download) : download()
   },
 
   async 'dez.native/getLatestRelease' (): Promise<LatestRelease> {
-    return parseCommandResult<LatestRelease>(await invoke<unknown>('get_latest_release'))
+    return decodeJsonObject<LatestRelease>(await invoke<unknown>('get_latest_release'), 'get_latest_release')
   },
 
   async 'dez.native/copilotStartDeviceFlow' (): Promise<CopilotDeviceFlowResponse> {
-    const raw = parseCommandResult<Record<string, unknown>>(await invoke<unknown>('copilot_start_device_flow'))
+    const raw = decodeJsonObject<Record<string, unknown>>(await invoke<unknown>('copilot_start_device_flow'), 'copilot_start_device_flow')
     return {
       user_code: String(raw.user_code ?? raw.userCode ?? ''),
       verification_uri: String(raw.verification_uri ?? raw.verificationUri ?? ''),
@@ -196,13 +281,17 @@ export default sbp('sbp/selectors/register', {
   },
 
   async 'dez.native/copilotPollDeviceFlow' (deviceCode: string): Promise<boolean> {
-    const raw = parseCommandResult<boolean | { status?: string; error?: string | null }>(
-      await invoke<unknown>('copilot_poll_device_flow', { deviceCode })
+    const raw = decodeJsonValue<boolean | { status?: string; error?: string | null }>(
+      await invoke<unknown>('copilot_poll_device_flow', { deviceCode }),
+      'copilot_poll_device_flow',
     )
     if (typeof raw === 'boolean') return raw
-    if (raw.status === 'complete') return true
-    if (raw.status === 'pending' || raw.status === 'slow_down') return false
-    throw new Error(raw.error ?? 'Copilot authorization failed.')
+    if (raw && typeof raw === 'object') {
+      if (raw.status === 'complete') return true
+      if (raw.status === 'pending' || raw.status === 'slow_down') return false
+      throw new Error(raw.error ?? 'Copilot authorization failed.')
+    }
+    throw new Error('Unexpected response from copilot_poll_device_flow')
   },
 
   async 'dez.native/saveConversationFile' (id: string, content: string): Promise<void> {
@@ -210,15 +299,25 @@ export default sbp('sbp/selectors/register', {
   },
 
   async 'dez.native/loadConversationFile' (id: string): Promise<string> {
-    const raw = parseCommandResult<string | { content?: string | null } | null>(
-      await invoke<unknown>('load_conversation_file', { id })
-    )
-    if (raw === null) return ''
-    return typeof raw === 'string' ? raw : (raw.content ?? '')
+    const raw = await invoke<unknown>('load_conversation_file', { id })
+    if (raw === null || raw === 'null') return ''
+    if (typeof raw === 'string') {
+      const trimmed = raw.trimStart()
+      if (trimmed.startsWith('{')) {
+        const obj = decodeJsonObject<{ content?: unknown }>(raw, 'load_conversation_file')
+        return typeof obj.content === 'string' ? obj.content : ''
+      }
+      return unwrapJsonString(raw)
+    }
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      const content = (raw as { content?: unknown }).content
+      return typeof content === 'string' ? content : ''
+    }
+    throw new Error('Unexpected response from load_conversation_file')
   },
 
   async 'dez.native/listConversationFiles' (includeContent: boolean): Promise<ConversationFile[]> {
-    return parseCommandResult<ConversationFile[]>(await invoke<unknown>('list_conversation_files', { includeContent }))
+    return decodeJsonArray<ConversationFile>(await invoke<unknown>('list_conversation_files', { includeContent }), 'list_conversation_files')
   },
 
   async 'dez.native/deleteConversationFile' (id: string): Promise<void> {
@@ -235,7 +334,7 @@ export default sbp('sbp/selectors/register', {
   // A missing file reads as ''.
   async 'dez.native/loadAppFile' (path: string): Promise<string> {
     try {
-      return parseCommandResult<string>(await invoke<unknown>('load_app_file', { root: 'app', path }))
+      return decodeNullableString(await invoke<unknown>('load_app_file', { root: 'app', path }), 'load_app_file') ?? ''
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       if (msg.includes('File not found') || msg.includes('ENOENT')) return ''
@@ -290,7 +389,7 @@ export default sbp('sbp/selectors/register', {
   // in it, in no fixed order. A missing folder lists as empty. Left out: an
   // entry whose name is no valid path segment of the app-file selectors.
   async 'dez.native/listAppFiles' (path: string, root: AppFileRoot = 'app', { folders = false }: { folders?: boolean } = {}): Promise<AppFileEntry[]> {
-    return parseCommandResult<AppFileEntry[]>(await invoke<unknown>('list_app_files', { root, path, folders }))
+    return decodeJsonArray<AppFileEntry>(await invoke<unknown>('list_app_files', { root, path, folders }), 'list_app_files')
   },
 
   // What is at a path and, for a folder, every entry below it at any depth
@@ -299,12 +398,12 @@ export default sbp('sbp/selectors/register', {
   // folder which a program filled costs a known amount of work; with 0 it
   // tells only what the path is, and whether a folder holds anything.
   async 'dez.native/listFileTree' (path: string, maxEntries: number, root: AppFileRoot = 'app'): Promise<FileTree> {
-    return parseCommandResult<FileTree>(await invoke<unknown>('list_file_tree', { root, path, maxEntries }))
+    return decodeJsonObject<FileTree>(await invoke<unknown>('list_file_tree', { root, path, maxEntries }), 'list_file_tree')
   },
 
   // The absolute path of a root folder.
   async 'dez.native/getAppDir' (root: AppFileRoot = 'app'): Promise<string> {
-    return parseCommandResult<string>(await invoke<unknown>('get_app_dir', { root }))
+    return decodeString(await invoke<unknown>('get_app_dir', { root }), 'get_app_dir')
   },
 
   // Runs a program that Dez ships (src-vulpi/bundled_tools.v) to its
@@ -386,40 +485,40 @@ export default sbp('sbp/selectors/register', {
   // The canonical paths of the OS temp folders that exist
   // (src-vulpi/commands.v `temp_folders`).
   async 'dez.native/tempFolders' (): Promise<string[]> {
-    return parseCommandResult<string[]>(await invoke<unknown>('temp_folders'))
+    return decodeStringArray(await invoke<unknown>('temp_folders'), 'temp_folders')
   },
 
   // The absolute path of a file with no symlink, `.`, or `..` in it. Rejects
   // for a missing file.
   async 'dez.native/canonicalPath' (path: string): Promise<string> {
-    return parseCommandResult<string>(await invoke<unknown>('canonical_path', { path }))
+    return decodeString(await invoke<unknown>('canonical_path', { path }), 'canonical_path')
   },
 
   // The paths of the files of the newest file drag on macOS (the drag
   // pasteboard); an empty list on other platforms.
   async 'dez.native/draggedFilePaths' (): Promise<string[]> {
-    return parseCommandResult<string[]>(await invoke<unknown>('dragged_file_paths'))
+    return decodeStringArray(await invoke<unknown>('dragged_file_paths'), 'dragged_file_paths')
   },
 
   // The user's home folder.
-  'dez.native/homeDir' (): Promise<string> {
-    return paths.homeDir()
+  async 'dez.native/homeDir' (): Promise<string> {
+    return decodeString(await invoke<unknown>('home_dir'), 'home_dir')
   },
 
   // The absolute path of a file of the bundle's resource folder, from its
   // path in that folder, as in `fonts/NotoSans-Regular.ttf`.
-  'dez.native/resourcePath' (relative: string): Promise<string> {
-    return paths.resolveResource(relative)
+  async 'dez.native/resourcePath' (relative: string): Promise<string> {
+    return decodeString(await invoke<unknown>('resource_path', { relative }), 'resource_path')
   },
 
   async 'dez.native/isWindowFullscreen' (): Promise<boolean> {
-    return parseCommandResult<boolean>(await invoke<unknown>('is_window_fullscreen'))
+    return decodeBoolean(await invoke<unknown>('is_window_fullscreen'), 'is_window_fullscreen')
   },
 
   // "x11", "wayland", or another GDK backend name on Linux; null on the other
   // platforms (src-vulpi/commands.v `gdk_backend`).
   async 'dez.native/gdkBackend' (): Promise<string | null> {
-    const res = parseCommandResult<string | null>(await invoke<unknown>('gdk_backend'))
+    const res = decodeNullableString(await invoke<unknown>('gdk_backend'), 'gdk_backend')
     return res === '' ? null : res
   },
 
@@ -436,7 +535,7 @@ export default sbp('sbp/selectors/register', {
   // Milliseconds since the last user input anywhere on the computer, or null
   // when this desktop gives no idle time (src-vulpi/idle.v).
   async 'dez.native/userIdleMs' (): Promise<number | null> {
-    return parseCommandResult<number | null>(await invoke<unknown>('user_idle_ms'))
+    return decodeNullableNumber(await invoke<unknown>('user_idle_ms'), 'user_idle_ms')
   },
 
   // Returns the chosen path, or null when the user cancels.
@@ -445,8 +544,8 @@ export default sbp('sbp/selectors/register', {
     return result.cancelled || !result.path ? null : result.path
   },
 
-  'dez.native/writeTextFile' (path: string, content: string): Promise<void> {
-    return writeTextFile(path, content)
+  async 'dez.native/writeTextFile' (path: string, content: string): Promise<void> {
+    await invoke('export_file', { target: path, content })
   },
 
   // Copies the file at the absolute path `source` to `target`, as a file

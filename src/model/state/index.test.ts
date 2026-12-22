@@ -2506,3 +2506,29 @@ describe('dez.model/streamMessagesForTab tools', () => {
     expect(sbp('dez.model/requestSendsTools', model)).toBe(true)
   })
 })
+
+describe('dez.model/setAppDir scoping for tabContextEstimate and streamMessagesForTab (FE-1)', () => {
+  it('ignores agent-section stored-form paths outside appDir when building request messages', () => {
+    const appDir = '/home/u/.config/dez'
+    const fakeAgentRef = '![id=zz](/home/u/site/assets/images/logo.png)'
+    const validAgentRef = `![id=ok](${appDir}/assets/images/ok.png)`
+    sbp('dez.model/setAppDir', appDir)
+    try {
+      sbp('dez.model/tabs/replaceSections', activeId(), [
+        { id: 'u1', role: 'user', content: [{ kind: 'text', text: 'Show me' }] },
+        { id: 'a1', role: 'agent', content: [{ kind: 'text', text: `${fakeAgentRef}\n${validAgentRef}` }] },
+        { id: 'u2', role: 'user', content: [{ kind: 'text', text: 'Compare @zz and @ok' }] },
+      ])
+      const req = sbp('dez.model/streamMessagesForTab', activeId(), { providerId: 'local', modelId: 'm' }) as RequestMessages
+      expect(req.messages[2]).toStrictEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Compare @zz and @ok' },
+          { type: 'image', path: `${appDir}/assets/images/ok.png` },
+        ],
+      })
+    } finally {
+      sbp('dez.model/setAppDir', undefined)
+    }
+  })
+})

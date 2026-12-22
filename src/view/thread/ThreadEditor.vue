@@ -944,7 +944,7 @@ function buildState(carried?: CarriedState): EditorState {
       }),
       findExtension(activeFindQuery()),
       markdownTables(),
-      markdownImages(),
+      markdownImages(() => sbp('dez.controller/appDir') as string | null),
       markdownToolCalls(carried?.toolCalls),
       markdownMedia(),
       markdownFonts(),
@@ -952,7 +952,7 @@ function buildState(carried?: CarriedState): EditorState {
       compactionBlockRules(),
       compactionChip(carried?.compaction),
       markdownLinks(),
-      mentionChips(),
+      mentionChips(() => sbp('dez.controller/appDir') as string | null),
       filePasteAndDrop(),
       // The find dropdown floats over the top of the scroller. Count it as
       // hidden space so matches (and anything else CM scrolls to) are not

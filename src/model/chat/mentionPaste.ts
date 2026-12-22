@@ -89,14 +89,14 @@ export interface CopiedMention {
  *  `src` does not count (`sectionClipSource`) is kept with no `src`, as a
  *  request reads it. When two mentions of one id name two assets, the
  *  last mention wins. */
-export function mentionedAssets(sections: readonly MentionSection[], mentions: readonly CopiedMention[]): Map<string, MentionedAsset> {
+export function mentionedAssets(sections: readonly MentionSection[], mentions: readonly CopiedMention[], appDir?: string | null): Map<string, MentionedAsset> {
   const images = new Map<string, MentionedAsset>()
   const clips = new Map<string, MentionedAsset>()
   const fonts = new Map<string, MentionedAsset>()
   const named = new Map<string, MentionedAsset>()
   sections.forEach(({ role, text }, index) => {
     const parts = linkedRuleParts(role, text, index)
-    for (const { id, path, linked, metadata } of partsImageReferences(parts)) {
+    for (const { id, path, linked, metadata } of partsImageReferences(parts, appDir)) {
       if (id !== null) images.set(id, { kind: 'image', reference: { path, linked, metadata } })
     }
     for (const { tag: { kind, id, type, src, url, expires, fetchUrl, fetchExpires, other }, rule } of partsMediaTags(parts)) {
@@ -214,14 +214,14 @@ interface NamedAsset {
 // The assets that a mention at the paste place names, by id: the ones of
 // `sections` (the sections up to the one of the paste place) that are not
 // in `pasted`, by the rules of a request (see the top of this file).
-function namedAssets(sections: readonly PastedDocSection[], pasted: readonly TextRange[]): Map<string, NamedAsset> {
+function namedAssets(sections: readonly PastedDocSection[], pasted: readonly TextRange[], appDir?: string | null): Map<string, NamedAsset> {
   const isPasted = (from: number, to: number) => inRanges({ from, to }, pasted)
   const images = new Map<string, NamedAsset>()
   const clips = new Map<string, NamedAsset>()
   const fonts = new Map<string, NamedAsset>()
   sections.forEach(({ role, from: sectionFrom, text }, index) => {
     const parts = linkedRuleParts(role, text, index)
-    for (const { id, path, from, to } of partsImageReferences(parts)) {
+    for (const { id, path, from, to } of partsImageReferences(parts, appDir)) {
       if (id !== null && !isPasted(sectionFrom + from, sectionFrom + to)) images.set(id, { identity: imageIdentity(path), from: sectionFrom + from })
     }
     for (const { tag, rule } of partsMediaTags(parts)) {
@@ -254,7 +254,7 @@ function presentId(named: ReadonlyMap<string, NamedAsset>, sourceId: string, ass
  *  assets that the copy's mentions name (`mentionedAssets`). Null when the
  *  paste is the plain paste: no copy goes in, and no mention changes. See
  *  the top of this file for the rules. */
-export function mentionPastePlan({ doc, sections, pasted, copiesAt: lineStart }: PastedDoc, record: ReadonlyMap<string, MentionedAsset>): MentionPastePlan | null {
+export function mentionPastePlan({ doc, sections, pasted, copiesAt: lineStart }: PastedDoc, record: ReadonlyMap<string, MentionedAsset>, appDir?: string | null): MentionPastePlan | null {
   const pastedRanges = [pasted]
   const isPasted = (range: TextRange) => inRanges(range, pastedRanges)
   const assets = findAssets(doc)
@@ -265,7 +265,7 @@ export function mentionPastePlan({ doc, sections, pasted, copiesAt: lineStart }:
 
   const placeIndex = sections.findLastIndex((section) => section.from <= pasted.from)
   const place = sections[placeIndex]
-  const named = namedAssets(sections.slice(0, placeIndex + 1), pastedRanges)
+  const named = namedAssets(sections.slice(0, placeIndex + 1), pastedRanges, appDir)
   // The id of each mentioned asset that is present, and the index of the
   // copy of each one that is missing.
   const presentIds = new Map<string, string>()

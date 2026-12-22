@@ -69,10 +69,10 @@ describe('the texts of a refused read', () => {
   })
 
   it('tells a shown app which images and clips the conversation has', () => {
-    expect(unknownAssetText('z', conversationAssets(CONVERSATION)))
+    expect(unknownAssetText('z', conversationAssets(CONVERSATION, '/home/u/.config/dez')))
       .toBe('Dez gave no bytes for @z: it names no image and no clip of this conversation. '
         + 'The conversation has the image @a, the image @e, the image @f, the audio clip @b, the video clip @c, the video clip @d.')
-    expect(unknownAssetText('z', conversationAssets([]))).toContain('this conversation has no image and no clip')
+    expect(unknownAssetText('z', conversationAssets([], '/home/u/.config/dez'))).toContain('this conversation has no image and no clip')
   })
 
   // The page can show the text to the user, so it tells no one what to do.

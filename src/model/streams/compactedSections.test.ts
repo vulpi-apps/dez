@@ -41,10 +41,12 @@ const picture = (file: string): ShownPicture => ({ file: `${file}.jpg`, label: `
 /** A compaction of `sections` with the answer `answerText`, through the
  *  steps that the controller takes. Every image has a file that Dez can
  *  read, and the limits are far away, unless `input` tells other ones. */
+const APP_DIR = '/home/u/.config/dez'
+
 function compact(sections: Section[], answerText: string, replySectionId: string, input: Partial<CompactedSectionsInput> = {}, facts = FACTS): CompactedSections {
-  const scope = compactionScope(sections, replySectionId)
-  const found = [...conversationAssets(sections).found.values()].filter((asset) => asset.section < scope.end)
-  const assets = compactionAssets({ sections, scope, found, places: assetPlaces(sections, found), facts: new Map(found.map(({ id }) => [id, facts])), jobInputs: new Map(), fileInputs: new Set(), replySections: [] })
+  const scope = compactionScope(sections, replySectionId, APP_DIR)
+  const found = [...conversationAssets(sections, APP_DIR).found.values()].filter((asset) => asset.section < scope.end)
+  const assets = compactionAssets({ sections, scope, found, places: assetPlaces(sections, found, APP_DIR), facts: new Map(found.map(({ id }) => [id, facts])), jobInputs: new Map(), fileInputs: new Set(), replySections: [] })
   const answer = readCompactionAnswer(answerText)
   let ids = 0
   return compactedSections({
@@ -175,8 +177,8 @@ describe('compactedSections', () => {
     // The calls are gone, but the origin is not. The assets chip shows
     // every asset of the block, in the order of the notes: the newest
     // message of the user is at their end.
-    const found = [...conversationAssets(head).found.values()]
-    expect(assetPlaces(head, found).map(({ origin, hidden: isHidden }, index) => [found[index].id, origin, isHidden])).toStrictEqual([
+    const found = [...conversationAssets(head, APP_DIR).found.values()]
+    expect(assetPlaces(head, found, APP_DIR).map(({ origin, hidden: isHidden }, index) => [found[index].id, origin, isHidden])).toStrictEqual([
       ['b', { kind: 'carried', text: 'made by the model local/m' }, true],
       ['a', { kind: 'user' }, true],
     ])

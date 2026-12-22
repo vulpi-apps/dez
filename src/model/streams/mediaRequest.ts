@@ -97,13 +97,13 @@ export interface ConversationAssets {
  *  text of the section. Of two assets of one kind with one id (a hand
  *  edit), the last one counts. An id of two kinds names the image, else
  *  the clip. */
-export function conversationAssets(sections: readonly Section[]): ConversationAssets {
+export function conversationAssets(sections: readonly Section[], appDir: string | null): ConversationAssets {
   const images = new Map<string, Extract<FoundAsset, { kind: 'image' }>>()
   const clips = new Map<string, Extract<FoundAsset, { kind: 'clip' }>>()
   const fonts = new Map<string, Extract<FoundAsset, { kind: 'font' }>>()
   sections.forEach((section, index) => {
     const parts = sectionLinkedRuleParts(section, index)
-    for (const reference of partsImageReferences(parts)) {
+    for (const reference of partsImageReferences(parts, appDir)) {
       if (reference.id !== null) images.set(reference.id, { kind: 'image', id: reference.id, section: index, reference })
     }
     for (const { tag, rule } of partsMediaTags(parts)) {

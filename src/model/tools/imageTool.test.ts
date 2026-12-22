@@ -42,11 +42,12 @@ describe('imageIdArgument', () => {
 })
 
 describe('imageOf', () => {
+  const APP_DIR = '/home/u/.config/dez'
   it('finds the newest reference with the id in the user and the agent sections, with its file type', () => {
     const made = '/home/u/.config/dez/assets/generated/images/fox.jpg'
     const sections = [section('user', `A fox: ![id=a](${stored('fox.png')})`), section('agent', `![id=a|tool=image](${made})`)]
-    expect(imageOf(sections, 'a')).toStrictEqual({ path: made, mediaType: 'image/jpeg' })
-    expect(imageOf(sections.slice(0, 1), 'a')).toStrictEqual({ path: stored('fox.png'), mediaType: 'image/png' })
+    expect(imageOf(sections, 'a', APP_DIR)).toStrictEqual({ path: made, mediaType: 'image/jpeg' })
+    expect(imageOf(sections.slice(0, 1), 'a', APP_DIR)).toStrictEqual({ path: stored('fox.png'), mediaType: 'image/png' })
   })
 
   it('tells the model that an id names an audio or a video clip', () => {
@@ -55,8 +56,8 @@ describe('imageOf', () => {
       section('agent', mediaTagText({ kind: 'audio', id: 'b', type: 'audio/mpeg', src: null, url: 'https://cdn.example/b.mp3', expires: null, fetchUrl: null, fetchExpires: null, other: [] })),
       section('agent', mediaTagText({ kind: 'video', id: 'c', type: 'video/mp4', src: null, url: null, expires: null, fetchUrl: null, fetchExpires: null, other: [] })),
     ]
-    expect(refusal(() => imageOf(sections, 'b'))).toBe('@b is an audio clip. The image tool works on images only.')
-    expect(refusal(() => imageOf(sections, 'c'))).toBe('@c is a video clip. The image tool works on images only.')
+    expect(refusal(() => imageOf(sections, 'b', APP_DIR))).toBe('@b is an audio clip. The image tool works on images only.')
+    expect(refusal(() => imageOf(sections, 'c', APP_DIR))).toBe('@c is a video clip. The image tool works on images only.')
   })
 
   it('lists the images, each once and in the order they first came, for an id that names nothing', () => {
@@ -64,11 +65,11 @@ describe('imageOf', () => {
       section('user', `![id=b](${stored('b.png')}) ![id=a](${stored('a.png')}) ![](${stored('old.png')})`),
       section('user', `![id=b](${stored('b2.png')})`),
     ]
-    expect(refusal(() => imageOf(sections, 'z'))).toBe('No image of this conversation has the id @z. Its images are @b, @a: call again with one of these ids.')
+    expect(refusal(() => imageOf(sections, 'z', APP_DIR))).toBe('No image of this conversation has the id @z. Its images are @b, @a: call again with one of these ids.')
   })
 
   it('tells the model that the conversation has no images when it has none', () => {
-    expect(refusal(() => imageOf([section('user', 'Crop @a.')], 'a')))
+    expect(refusal(() => imageOf([section('user', 'Crop @a.')], 'a', APP_DIR)))
       .toBe('This conversation has no images, so it has no image @a. Do not call the image tool until the user adds an image to the conversation.')
   })
 })

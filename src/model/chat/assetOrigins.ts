@@ -126,7 +126,7 @@ const NO_JOB_LINES: ReadonlyMap<string, NotesJobLine> = new Map()
  *  the two cannot be told apart. A reply finds its jobs in its own tool
  *  blocks first, so a later reply reads a job line only when the user
  *  deleted the block of that job. */
-export function assetPlaces(sections: readonly Section[], assets: readonly FoundAsset[]): AssetPlace[] {
+export function assetPlaces(sections: readonly Section[], assets: readonly FoundAsset[], appDir?: string | null): AssetPlace[] {
   const first = sections.length > 0 ? sectionTextParts(sections[0], 0) : null
   const block = first?.block ?? null
   const notes = block?.notes ?? ''
@@ -150,7 +150,7 @@ export function assetPlaces(sections: readonly Section[], assets: readonly Found
   let keptFrom: Set<number>[] | undefined
   const isKept = (asset: FoundAsset, from: number) => {
     if (block === null) return false
-    keptFrom ??= findKeptAssets(sections.map((section) => ({ role: section.role, text: sectionPlainText(section) })))
+    keptFrom ??= findKeptAssets(sections.map((section) => ({ role: section.role, text: sectionPlainText(section) })), appDir)
       .map((kept) => new Set(kept.map((hidden) => hidden.from)))
     return keptFrom[asset.section].has(from)
   }
@@ -166,7 +166,7 @@ export function assetPlaces(sections: readonly Section[], assets: readonly Found
         const { text, from } = sectionTextParts(section, at)
         return { role: section.role, text, from, blocks: section.role === 'agent' ? findToolBlocks(text) : [] }
       })
-      const hidden = findHiddenAssets(parts)
+      const hidden = findHiddenAssets(parts, appDir)
       agentTexts = parts.map(({ blocks, from }, at) => ({ blocks, hiddenFrom: new Set(hidden[at].map((asset) => from + asset.from)) }))
     }
     return agentTexts[index]

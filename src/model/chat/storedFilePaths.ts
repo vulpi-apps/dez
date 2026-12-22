@@ -157,7 +157,7 @@ export function withoutStoredFilePaths(text: string): string {
  *  that tells the user the fix. */
 export function newStoredFilePath(appDir: string, file: string, kind: 'image' | MediaTagKind | 'font'): string {
   const path = `${appDir}/${file}`
-  const recognized = kind === 'image' ? isImagePath(path) : kind === 'font' ? storedFontFile(path, appDir) !== null : isSavedMediaPath(path)
+  const recognized = kind === 'image' ? isImagePath(path, appDir) : kind === 'font' ? storedFontFile(path, appDir) !== null : isSavedMediaPath(path)
   if (recognized) return path
   const [files, refusedChars] = kind === 'image' ? ['images', '"[", "]", "<", ">", or a line break'] : [kind === 'font' ? 'fonts' : 'clips', 'a line break']
   throw new ExplainedError(`Dez cannot store ${files} in the Dez folder ${appDir}. The path of this folder must start with "/" and must not hold ${refusedChars}. Start Dez with a HOME environment variable that gives such a path.`)

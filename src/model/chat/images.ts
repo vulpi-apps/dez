@@ -305,7 +305,11 @@ export function linkedPathCounts(path: string, rule: LinkedPathRule): boolean {
 /** The image references in a text whose linked paths count by `rule`, in
  *  order (see the top of this file). A reference in code is text, so it is
  *  not here, unless `options.inCode` is set. */
-export function findImageReferences(text: string, rule: LinkedPathRule, options: { inCode?: boolean } = {}): ImageReference[] {
+export function findImageReferences(
+  text: string,
+  rule: LinkedPathRule,
+  options: { inCode?: boolean; appDir?: string | null } = {},
+): ImageReference[] {
   const references: ImageReference[] = []
   IMAGE_REFERENCE.lastIndex = 0
   // No `![` can start inside a match after its own `!`: the alt text holds
@@ -313,7 +317,7 @@ export function findImageReferences(text: string, rule: LinkedPathRule, options:
   // after a match that does not count.
   for (let match = IMAGE_REFERENCE.exec(text); match; match = IMAGE_REFERENCE.exec(text)) {
     const path = match[2] ?? match[3]
-    const linked = !isImagePath(path)
+    const linked = !isImagePath(path, options.appDir)
     const metadata = linked && (!LINKED_IMAGE_PATH.test(path) || !linkedPathCounts(path, rule)) ? null : parseImageMetadata(match[1] ?? '')
     if (!metadata) continue
     references.push({
@@ -338,17 +342,20 @@ export function requestImageReferenceStart(text: string): number | null {
 }
 
 /** True for a stored image path: a path into an app image folder, which
- *  counts as an image in every section (see the top of this file). */
-export function isImagePath(path: string): boolean {
-  return IMAGE_PATH.test(path)
+ *  counts as an image in every section (see the top of this file). When
+ *  `appDir` is given, the path must sit directly in an image folder of
+ *  `appDir` (null fails closed for stored images). */
+export function isImagePath(path: string, appDir?: string | null): boolean {
+  if (appDir === undefined) return IMAGE_PATH.test(path)
+  return appDir !== null && storedImageFile(path, appDir) !== null
 }
 
 /** True for a linked image path: an absolute path with the extension of an
  *  image type that Dez stores as it is (`LINKED_IMAGE_PATH_SOURCE`), and no
  *  stored image path. It counts as an image only where its rule lets it
  *  (`LinkedPathRule`). */
-export function isLinkedImagePath(path: string): boolean {
-  return LINKED_IMAGE_PATH.test(path) && !isImagePath(path)
+export function isLinkedImagePath(path: string, appDir?: string | null): boolean {
+  return LINKED_IMAGE_PATH.test(path) && !isImagePath(path, appDir)
 }
 
 /** The app-file path (`assets/images/<file>` or
@@ -358,7 +365,7 @@ export function isLinkedImagePath(path: string): boolean {
  *  of that name in this folder is another image, so Dez must neither send
  *  nor delete it. */
 export function storedImageFile(path: string, appDir: string): string | null {
-  if (!isImagePath(path)) return null
+  if (!IMAGE_PATH.test(path)) return null
   const name = fileNameOf(path)
   return Object.values(IMAGE_FOLDERS)
     .map((folder) => `${folder}/${name}`)
@@ -400,10 +407,10 @@ export function imageReferenceTextWithKeptMark(reference: Pick<ImageReference, '
 
 /** A text whose linked paths count by `rule` as its plain-text and image
  *  pieces, in order. Empty text pieces are left out; whitespace is kept. */
-export function splitImageReferences(text: string, rule: LinkedPathRule): ImageTextPiece[] {
+export function splitImageReferences(text: string, rule: LinkedPathRule, appDir?: string | null): ImageTextPiece[] {
   const pieces: ImageTextPiece[] = []
   let start = 0
-  for (const { from, to, path, id } of findImageReferences(text, rule)) {
+  for (const { from, to, path, id } of findImageReferences(text, rule, { appDir })) {
     if (from > start) pieces.push({ kind: 'text', text: text.slice(start, from) })
     pieces.push({ kind: 'image', path, id, source: text.slice(from, to) })
     start = to
@@ -415,8 +422,13 @@ export function splitImageReferences(text: string, rule: LinkedPathRule): ImageT
 /** A text whose linked paths count by `rule`, with each image reference
  *  replaced by the text that `label` gives for its id (null for a
  *  reference with no id). */
-export function labelImageReferences(text: string, rule: LinkedPathRule, label: (id: string | null) => string = () => IMAGE_LABEL): string {
-  return splitImageReferences(text, rule).map((piece) => (piece.kind === 'text' ? piece.text : label(piece.id))).join('')
+export function labelImageReferences(
+  text: string,
+  rule: LinkedPathRule,
+  label: (id: string | null) => string = () => IMAGE_LABEL,
+  appDir?: string | null,
+): string {
+  return splitImageReferences(text, rule, appDir).map((piece) => (piece.kind === 'text' ? piece.text : label(piece.id))).join('')
 }
 
 /** True for an image type that Dez stores as it is. */

@@ -136,4 +136,12 @@ describe('conversation summaries', () => {
     expect(messageCount(sections)).toBe(7)
     expect(conversationPreview(sections)).toMatch(/^Make a fox\. /)
   })
+
+  it('does not collapse agent-section stored-form paths outside appDir into [image] (FE-1)', () => {
+    const appDir = '/home/u/.config/dez'
+    const fakeAgentRef = '![id=zz](/home/u/site/assets/images/logo.png)'
+    const sections = [section('agent', [textNode(`Look at ${fakeAgentRef}`)])]
+
+    expect(conversationPreview(sections, appDir)).toBe(`Look at ${fakeAgentRef}`)
+  })
 })

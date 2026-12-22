@@ -1,0 +1,11 @@
+{
+  "vulpiVersion": "0.22.1",
+  "vulpiTag": "v0.22.1",
+  "vulpiModuleRepo": "https://github.com/vulpi-apps/vulpi.git",
+  "vCompiler": {
+    "repo": "https://github.com/vlang/v.git",
+    "rev": "4446856e74ef128041009d756a0edbf8967a7130",
+    "vcRepo": "https://github.com/vlang/vc.git",
+    "vcRev": "57198790d98d7f5d5099a22d062945eb64a128d2"
+  }
+}

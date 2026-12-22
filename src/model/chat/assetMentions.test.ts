@@ -247,7 +247,7 @@ describe('namedMentions and the request', () => {
     const parts = Array.isArray(message) ? message : []
     return {
       images: parts.flatMap((part) => (part.type === 'image' ? [part.path] : [])).sort(),
-      clips: messageClips(sections).map((clip) => clip.id).sort(),
+      clips: messageClips(sections, '/home/u/.config/dez').map((clip) => clip.id).sort(),
     }
   }
 

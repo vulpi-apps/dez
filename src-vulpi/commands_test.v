@@ -2,6 +2,7 @@ module main
 
 import encoding.base64
 import json2
+import os
 import vulpi.ipc
 
 fn test_native_error_json() {
@@ -10,13 +11,25 @@ fn test_native_error_json() {
 }
 
 fn test_latest_release_parsing() {
-	rel := parse_latest_release_json('{"tag_name":"v0.62.0","html_url":"https://github.com/vulpi-apps/dez/releases/tag/v0.62.0"}')!
-	assert rel.version == '0.62.0'
-	assert rel.url == 'https://github.com/vulpi-apps/dez/releases/tag/v0.62.0'
+	rel := parse_latest_release_json('{"tag_name":"v0.70.0","html_url":"https://github.com/vulpi-apps/dez/releases/tag/v0.70.0"}')!
+	assert rel.version == '0.70.0'
+	assert rel.url == 'https://github.com/vulpi-apps/dez/releases/tag/v0.70.0'
 
-	// Untrusted release URL falls back to official vulpi-apps/dez releases page
-	rel2 := parse_latest_release_json('{"tag_name":"v0.63.0","html_url":"https://evil.example.com/phish"}')!
+	// Untrusted release URL falls back to official vulpi-apps/dez releases page, including boundary-bypass lookalikes.
+	rel2 := parse_latest_release_json('{"tag_name":"v0.71.0","html_url":"https://evil.example.com/phish"}')!
 	assert rel2.url == dez_releases_page
+	rel3 := parse_latest_release_json('{"tag_name":"v0.71.0","html_url":"https://github.com/vulpi-apps/dez/releases.evil.com/tag/v0.71.0"}')!
+	assert rel3.url == dez_releases_page
+	rel4 := parse_latest_release_json('{"tag_name":"v0.71.0","html_url":"https://github.com/vulpi-apps/dez/releases"}')!
+	assert rel4.url == dez_releases_page
+
+	// get_latest_release_from propagates transport/status errors rather than returning null.
+	mut err_caught := false
+	_ := get_latest_release_from('http://127.0.0.1:1/unreachable-release') or {
+		err_caught = true
+		ReleaseInfo{}
+	}
+	assert err_caught
 }
 
 fn test_binary_store_and_save_payload_variants() {
@@ -50,11 +63,14 @@ fn test_command_surface_and_drag_drop_os() {
 		'load_conversation_file', 'list_conversation_files', 'delete_conversation_file', 'save_app_file',
 		'load_app_file', 'load_app_file_bytes', 'delete_app_file', 'create_folder', 'move_app_file',
 		'list_app_files', 'list_file_tree', 'get_app_dir', 'export_file', 'temp_folders',
-		'canonical_path', 'dragged_file_paths', 'is_window_fullscreen', 'is_window_visible',
-		'gdk_backend', 'open_devtools', 'show_notification', 'user_idle_ms', 'run_bundled_tool',
-		'cancel_bundled_tool', 'write_bundled_tool_input'] {
+		'canonical_path', 'dragged_file_paths', 'home_dir', 'resource_path', 'is_window_fullscreen',
+		'is_window_visible', 'gdk_backend', 'open_devtools', 'show_notification', 'user_idle_ms',
+		'run_bundled_tool', 'cancel_bundled_tool', 'write_bundled_tool_input', 'open_url', 'open_path',
+		'reveal_path', 'dialog.save', 'menu.set', 'menu.popup', 'menu.set_accelerator', 'window.show',
+		'window.focus'] {
 		assert required in cmds, 'missing command ${required}'
 	}
+	assert dez_app_version == '0.70.0'
 
 	$if linux {
 		assert dez_window_drag_drop_enabled()
@@ -86,5 +102,49 @@ fn test_opener_open_path_rejects_open_with() {
 			''
 		}
 		assert msg == 'Custom open_with executable is not allowed.'
+	}
+}
+
+fn test_picked_targets_and_export_text() {
+	clear_picked_targets_for_test()
+	tmp := os.join_path(os.temp_dir(), 'dez_picked_test_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	os.mkdir_all(tmp)!
+	defer {
+		clear_picked_targets_for_test()
+		os.rmdir_all(tmp) or {}
+	}
+
+	target := os.join_path(tmp, 'conversation.md')
+	other := os.join_path(tmp, 'other.md')
+	assert !is_picked_target(target)
+
+	record_picked_target(target)
+	assert is_picked_target(target)
+	assert !is_picked_target(other)
+
+	export_text_file('# Exported\nhello', target)!
+	assert os.read_file(target)! == '# Exported\nhello'
+}
+
+fn test_resolve_resource_path_guards() {
+	tmp := os.join_path(os.temp_dir(), 'dez_res_test_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	res := os.join_path(tmp, 'res')
+	os.mkdir_all(os.join_path(res, 'icons'))!
+	os.write_file(os.join_path(res, 'icons', '128x128.png'), 'png')!
+	set_resource_dir(res)
+	defer {
+		set_resource_dir('')
+		os.rmdir_all(tmp) or {}
+	}
+
+	got := resolve_resource_path('icons/128x128.png')!
+	assert got == os.join_path(res, 'icons', '128x128.png')
+
+	for bad in ['', '../secret', '/etc/passwd', 'icons/missing.png'] {
+		mut failed := false
+		resolve_resource_path(bad) or { failed = true }
+		assert failed, 'expected resolve_resource_path to reject "${bad}"'
 	}
 }

@@ -6,14 +6,16 @@
 
 Talk with AI in a fully editable plaintext document.
 
+<img width="1792" height="1707" alt="Dez UI" src="https://github.com/user-attachments/assets/423470e1-c610-44c6-a24a-20bc6bc84909" />
+
 # Full Feature List 🌟
 
 - 📝 Saved prompts via `/prompt`
 - 🗂️ Tabbed conversations
-- 🤖 Supports Venice, TrustedRouter, NanoGPT, OpenRouter, APIMart, Charm Hyper, Z.ai, Anthropic Console, MiniMax, Kimi, and GitHub Copilot
+- 🤖 Supports TrustedRouter, Venice, NanoGPT, OpenRouter, APIMart, Charm Hyper, Z.ai, Anthropic Console, MiniMax, Kimi, and GitHub Copilot
 - 🏠 Local models: add any OpenAI- or Anthropic-compatible server as a [custom provider](docs/CUSTOM_PROVIDERS.md)
 - 🎨 Create and edit images, video, music, and voice overs with hundreds of models
-- 🛠️ Scripts and mini-apps, like games and video effects
+- 🛠️ Scripts and mini-apps, like games, video effects, captions, and math explainer videos
 - 🧩 Everything AI needs to create beat-matched music videos with fancy font overlays built-in
 - 🔒 Sandboxed: Dez won't harm your computer. (Seatbelt on macOS, Landlock on Linux)
 - 🤫 Private: Dez hides your system file paths from providers
@@ -35,6 +37,10 @@ Talk with AI in a fully editable plaintext document.
 
 # Examples
 
+Dez v0.70 announce video:
+
+https://github.com/user-attachments/assets/fa9f16a3-f7bb-4d4d-a396-b396b5e09210
+
 Music video made with Dez in ~35 minutes:
 
 https://github.com/user-attachments/assets/36c4a447-6ab3-4dc0-b2cc-27190f65ba61
@@ -50,8 +56,6 @@ And so much more!
 - [Custom providers](docs/CUSTOM_PROVIDERS.md): add any OpenAI- or Anthropic-compatible server, such as llama-server, LM Studio, or Ollama
 - [Packaging](docs/PACKAGING.md): build the Linux AppImage and the macOS DMG, make a tagged release, and open a macOS build that is not notarized
 
-https://github.com/user-attachments/assets/6980f983-bfcf-4146-9cfb-6658b37774d5
-
 # Build & Run
 
 Requires Node.js 24+, [V](https://vlang.io/), and platform WebView dependencies (`webkit2gtk-4.1` on Linux).
@@ -61,22 +65,8 @@ npm install
 npm run build        # Typecheck and bundle frontend
 npm test             # Run Vitest unit suite
 npm run vulpi -- dev # Launch desktop app in dev mode
-npm run build:app    # Build release binary via `vulpi build --profile release`
+npm run build:app    # Build release binary via `node scripts/vulpi.js build --profile release`
 ```
-
-## Mobile (Android & iOS, Vulpi `0.17.0+`)
-
-`vulpi.config.json` includes a `mobile` configuration block (`com.taoeffect.dez`). With Vulpi `0.17.0+` and the Android SDK/NDK (or Xcode on macOS), you can run QR-based LAN dev builds or package mobile artifacts:
-
-```bash
-npm run dev:android    # Build debug APK, push via adb if attached, and print LAN QR install URL
-npm run dev:ios        # Build iOS Simulator .app, launch Simulator, and print LAN QR install URL
-npm run build:android  # Build release Android APK (target/mobile/android/)
-npm run build:ios-sim  # Build iOS Simulator .app (target/mobile/ios-sim/)
-npm run build:ios      # Build iOS .ipa package (target/mobile/ios/)
-```
-
-You can also invoke the CLI directly (e.g. `npx vulpi dev --target ios` or `npx vulpi dev --target android --port 8787`). Note that desktop bundled sidecars (`dez-ffmpeg`, `dez-ffprobe`, `dez-deno`) remain desktop-only.
 
 # Tech Stack
 

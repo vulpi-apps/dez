@@ -74,13 +74,16 @@ export default sbp('sbp/selectors/register', {
     // after a quit sends no new request), so these loads are the reply's
     // too. Before the reads of the tab, so that the request holds the text
     // that the tab has after the wait.
+    let appDir: string | null = null
     if (tabsLoadingModelFacts.has(tabId)) return
     tabsLoadingModelFacts.add(tabId)
     try {
-      await Promise.all([
+      const [, , resolvedAppDir] = await Promise.all([
         sbp('dez.controller/modelCache/loadPrice', model),
         sbp('dez.controller/modelCache/loadDocs', model),
+        sbp('dez.native/getAppDir') as Promise<string>,
       ])
+      appDir = resolvedAppDir
     } finally {
       tabsLoadingModelFacts.delete(tabId)
     }
@@ -90,7 +93,7 @@ export default sbp('sbp/selectors/register', {
     if (!tab || sbp('dez.model/streams/isStreaming', tabId)) return
 
     // The messages, the stamp and the request use the same model read.
-    const request = sbp('dez.model/streamMessagesForTab', tabId, model) as RequestMessages
+    const request = sbp('dez.model/streamMessagesForTab', tabId, model, appDir) as RequestMessages
     if (request.messages.length === 0) return
 
     // A model that the cache does not have has no request kind, so it gets
@@ -119,7 +122,7 @@ export default sbp('sbp/selectors/register', {
       // `missingValueProblem`, the checks that the `model_invoke` tool
       // shares): each check costs nothing, and it tells the user what to
       // change.
-      const input = mediaRequestInput(kind, request.newestUserMessage, tab.sections, inputRules)
+      const input = mediaRequestInput(kind, request.newestUserMessage, tab.sections, inputRules, appDir)
       message = mediaRequestProblem(model.modelName, kind, cachedModel, inputRules.images, input)
         ?? missingValueProblem(model.modelName, cachedModel.parameters ?? [], chosen, 'user')
       mediaImages = { sent: input.images.length, leftOut: input.imagesLeftOut }

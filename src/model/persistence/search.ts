@@ -23,6 +23,7 @@ const SNIPPET_MAX_CHARS = 160
 // unchanged, so repeated searches never re-parse unmodified files.
 interface SearchCacheEntry {
   updatedAt: number
+  appDir: string | null | undefined
   summary: ConversationSummary
   plainText: string
   lowerText: string
@@ -56,16 +57,16 @@ const SEARCH_LABELS: AssetLabels = { image: SPACE_LABEL, clip: SPACE_LABEL, font
 // of a compaction block are the exception: they never come here
 // (`readableTexts`), and go into the search text as the chips show them,
 // labels included.
-function nodeSearchText(node: ContentNodeData, role: Role): string {
-  if (node.kind !== 'text') return `${node.name} ${labelImageReferences(node.body, role, SPACE_LABEL)}`
-  return withAssetLabels(role === 'agent' ? labelToolBlocks(node.text, ' ') : node.text, role, SEARCH_LABELS)
+function nodeSearchText(node: ContentNodeData, role: Role, appDir?: string | null): string {
+  if (node.kind !== 'text') return `${node.name} ${labelImageReferences(node.body, role, SPACE_LABEL, appDir)}`
+  return withAssetLabels(role === 'agent' ? labelToolBlocks(node.text, ' ') : node.text, role, SEARCH_LABELS, appDir)
 }
 
 // Flatten a conversation into one searchable line. Whitespace is collapsed
 // (mirroring conversationPreview) so snippets render single-line, and the
 // result is NFC-normalized so it compares canonically against queries.
-export function conversationPlainText(sections: SectionData[]): string {
-  const text = readableTexts(sections, nodeSearchText).join(' ')
+export function conversationPlainText(sections: SectionData[], appDir?: string | null): string {
+  const text = readableTexts(sections, (node, role) => nodeSearchText(node, role, appDir), appDir).join(' ')
   return text.split(/\s+/).filter(Boolean).join(' ').normalize('NFC')
 }
 
@@ -78,11 +79,11 @@ function queryTerms(query: string): string[] {
 // Ids from a (typically metadata-only) listing whose cached parse is missing
 // or stale. The persistence layer loads file contents only for these before
 // calling searchConversationFiles, keeping panel I/O at O(changed files).
-export function staleConversationIds(files: ConversationFile[]): string[] {
+export function staleConversationIds(files: ConversationFile[], appDir?: string | null): string[] {
   return files
     .filter((file) => {
       const cached = cache.get(file.id)
-      return !cached || cached.updatedAt !== file.updatedAt
+      return !cached || cached.updatedAt !== file.updatedAt || cached.appDir !== appDir
     })
     .map((file) => file.id)
 }
@@ -94,18 +95,19 @@ export function staleConversationIds(files: ConversationFile[]): string[] {
 // concurrent searches can't prune entries out from under each other); this
 // null branch is a defensive guard so a caller bug degrades to a skipped row
 // instead of failing the whole search.
-function entryForFile(file: ConversationFile): SearchCacheEntry | null {
+function entryForFile(file: ConversationFile, appDir?: string | null): SearchCacheEntry | null {
   const cached = cache.get(file.id)
-  if (cached && cached.updatedAt === file.updatedAt) return cached
+  if (cached && cached.updatedAt === file.updatedAt && cached.appDir === appDir) return cached
   if (file.content === null) {
     console.error('Missing content for stale conversation file:', file.id)
     return null
   }
   const data = parseConversation(file.id, file.content)
-  const plainText = conversationPlainText(data.sections)
-  const summary = conversationSummary(data, file.updatedAt)
+  const plainText = conversationPlainText(data.sections, appDir)
+  const summary = conversationSummary(data, file.updatedAt, appDir)
   const entry: SearchCacheEntry = {
     updatedAt: file.updatedAt,
+    appDir,
     summary,
     plainText,
     lowerText: plainText.toLowerCase(),
@@ -224,6 +226,7 @@ function extractSnippet(
 export function searchConversationFiles(
   files: ConversationFile[],
   query: string,
+  appDir?: string | null,
 ): ConversationSearchResult[] {
   const liveIds = new Set(files.map((file) => file.id))
   for (const id of cache.keys()) {
@@ -233,7 +236,7 @@ export function searchConversationFiles(
   const terms = queryTerms(query)
   const results: ConversationSearchResult[] = []
   for (const file of files) {
-    const entry = entryForFile(file)
+    const entry = entryForFile(file, appDir)
     if (entry === null) continue
     if (terms.length === 0) {
       results.push({ ...entry.summary, snippet: null })

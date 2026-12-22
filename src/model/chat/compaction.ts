@@ -391,8 +391,8 @@ export function sectionLinkedRuleParts(section: Section, index: number): LinkedR
 
 /** The image references of `parts`, the parts of one text, in order, with
  *  offsets in that text. */
-export function partsImageReferences(parts: readonly LinkedRulePart[]): ImageReference[] {
-  return parts.flatMap(({ text, from, rule }) => findImageReferences(text, rule)
+export function partsImageReferences(parts: readonly LinkedRulePart[], appDir?: string | null): ImageReference[] {
+  return parts.flatMap(({ text, from, rule }) => findImageReferences(text, rule, { appDir })
     .map((reference) => ({ ...reference, from: from + reference.from, to: from + reference.to })))
 }
 

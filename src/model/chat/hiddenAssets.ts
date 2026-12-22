@@ -103,6 +103,19 @@ function bySection<Section extends object, Value>(read: (section: Section) => Va
   }
 }
 
+function bySectionForApp<Section extends object, Value>(
+  read: (section: Section, appDir?: string | null) => Value,
+): (section: Section, appDir?: string | null) => Value {
+  const values = new WeakMap<Section, { appDir: string | null | undefined, value: Value }>()
+  return (section, appDir) => {
+    const kept = values.get(section)
+    if (kept && kept.appDir === appDir) return kept.value
+    const value = read(section, appDir)
+    values.set(section, { appDir, value })
+    return value
+  }
+}
+
 const NO_ASSETS: readonly HiddenAsset[] = []
 const NO_STARTS: ReadonlyMap<string, readonly number[]> = new Map()
 const NO_JOB_IDS: readonly string[] = []
@@ -184,13 +197,13 @@ interface MarkedAssets {
 
 const NOTHING_MARKED: MarkedAssets = { assets: [], hidden: NO_ASSETS }
 
-const markedAssetsOf = bySection((section: ChipSection): MarkedAssets => {
+const markedAssetsOf = bySectionForApp((section: ChipSection, appDir?: string | null): MarkedAssets => {
   const { role, text, blocks } = section
   // Most sections have none.
   if (role !== 'agent' || !text.includes(`${IMAGE_HIDDEN_KEY}=`)) return NOTHING_MARKED
   const inBlock = (from: number) => blocks.some((block) => from >= block.from && from < block.to)
   const marked: { asset: AssetText, jobId: string }[] = []
-  for (const image of findImageReferences(text, 'agent')) {
+  for (const image of findImageReferences(text, 'agent', { appDir })) {
     const jobId = image.metadata.find((item) => item.key === IMAGE_HIDDEN_KEY)?.value
     if (jobId === undefined || inBlock(image.from) || !isAloneOnItsLine(text, image.from, image.to)) continue
     marked.push({ jobId, asset: { kind: 'image', from: image.from, to: image.to, image } })
@@ -238,10 +251,10 @@ const markedAssetsOf = bySection((section: ChipSection): MarkedAssets => {
  *  writer puts it: the editor hides whole lines, and other text on the
  *  line must stay in view. A media tag is always a whole line. A reference
  *  in the result of a block is a part of that block. */
-export function findHiddenAssets(sections: readonly ChipSection[]): readonly (readonly HiddenAsset[])[] {
+export function findHiddenAssets(sections: readonly ChipSection[], appDir?: string | null): readonly (readonly HiddenAsset[])[] {
   const earlierStart = earlierStarts(sections)
   return sections.map((section, index) => {
-    const { assets, hidden } = markedAssetsOf(section)
+    const { assets, hidden } = markedAssetsOf(section, appDir)
     if (hidden) return hidden
     const owned: HiddenAsset[] = []
     for (const { asset, jobId, own } of assets) {
@@ -259,12 +272,12 @@ export function findHiddenAssets(sections: readonly ChipSection[]): readonly (re
 // The assets with the kept mark in the text of a user section that holds
 // the carried assets of the user (the oldest layout), in order: an image
 // alone on its line, as in `findHiddenAssets`, and each clip.
-const keptUserAssetsOf = bySection(({ text }: TextSection): readonly HiddenAsset[] => {
+const keptUserAssetsOf = bySectionForApp(({ text }: TextSection, appDir?: string | null): readonly HiddenAsset[] => {
   // The mark of an image is `kept=…`, and the one of a clip `kept="…"`.
   if (!text.includes(`${IMAGE_KEPT_KEY}=`)) return NO_ASSETS
   const owner: HiddenAssetOwner = { kind: 'compaction' }
   const assets: HiddenAsset[] = []
-  for (const image of findImageReferences(text, 'user')) {
+  for (const image of findImageReferences(text, 'user', { appDir })) {
     if (!isKeptImage(image) || !isAloneOnItsLine(text, image.from, image.to)) continue
     assets.push({ kind: 'image', owner, from: image.from, to: image.to, image })
   }
@@ -278,11 +291,11 @@ const keptUserAssetsOf = bySection(({ text }: TextSection): readonly HiddenAsset
 // its block, in order: the block shows only as its chips, so no asset in
 // it can show at its own place. Its linked paths count by `rule`
 // (`blockLinkedRule`).
-function blockAssetsOf(text: string, to: number, rule: LinkedPathRule): HiddenAsset[] {
+function blockAssetsOf(text: string, to: number, rule: LinkedPathRule, appDir?: string | null): HiddenAsset[] {
   const owner: HiddenAssetOwner = { kind: 'compaction' }
   const assets: HiddenAsset[] = []
   const blockText = text.slice(0, to)
-  for (const image of findImageReferences(blockText, rule)) assets.push({ kind: 'image', owner, from: image.from, to: image.to, image })
+  for (const image of findImageReferences(blockText, rule, { appDir })) assets.push({ kind: 'image', owner, from: image.from, to: image.to, image })
   for (const tag of findMediaTags(blockText, rule)) assets.push({ kind: 'clip', owner, from: tag.from, to: tag.to, tag })
   for (const tag of findFontTags(blockText, rule)) assets.push({ kind: 'font', owner, from: tag.from, to: tag.to, tag })
   return assets.sort((a, b) => a.from - b.from)
@@ -290,9 +303,9 @@ function blockAssetsOf(text: string, to: number, rule: LinkedPathRule): HiddenAs
 
 // The assets of the compaction block of a first section
 // (`blockAssetsOf`); null for a section with no valid block.
-const compactionBlockAssetsOf = bySection(({ role, text }: TextSection): readonly HiddenAsset[] | null => {
+const compactionBlockAssetsOf = bySectionForApp(({ role, text }: TextSection, appDir?: string | null): readonly HiddenAsset[] | null => {
   const block = role === 'agent' ? readCompactionBlock(text) : null
-  return block && blockAssetsOf(text, block.to, blockLinkedRule(block))
+  return block && blockAssetsOf(text, block.to, blockLinkedRule(block), appDir)
 })
 
 /** Whether a section with this role and text, at a place after the first
@@ -320,15 +333,15 @@ export function endsKeptAssets({ role, text }: { role: Role, text: string }): bo
  *  the compaction message of a request. At any other place a marked
  *  asset shows as any other asset: in a kept message of the user of that
  *  layout, the mark only tells a request to send no pixels. */
-export function findKeptAssets(sections: readonly TextSection[]): readonly (readonly HiddenAsset[])[] {
+export function findKeptAssets(sections: readonly TextSection[], appDir?: string | null): readonly (readonly HiddenAsset[])[] {
   const kept: (readonly HiddenAsset[])[] = sections.map(() => NO_ASSETS)
-  const ofBlock = sections.length > 0 ? compactionBlockAssetsOf(sections[0]) : null
+  const ofBlock = sections.length > 0 ? compactionBlockAssetsOf(sections[0], appDir) : null
   if (!ofBlock) return kept
   kept[0] = ofBlock
   for (let index = 1; index < sections.length; index++) {
     const section = sections[index]
     if (endsKeptAssets(section)) break
-    if (section.role === 'user' && isCarriedUserAssets(section.text)) kept[index] = keptUserAssetsOf(section)
+    if (section.role === 'user' && isCarriedUserAssets(section.text)) kept[index] = keptUserAssetsOf(section, appDir)
   }
   return kept
 }

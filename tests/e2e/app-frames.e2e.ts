@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { UI_IMPORT_MAP_TAG } from '../../src/model/tools/appTemplates'
 import { startApp, type RunningApp } from './harness/app'
+import { startAppOnDevPage } from './harness/devPage'
 import {
   appFrameUrl, closeAppFrame, frameReport, frameReports, inAppFrame, openAppFrame, probePageFiles, probesScript,
   runProbesInDez, startCountingServer, type CountingServer, type FrameConfig,
@@ -383,318 +384,338 @@ function deleteMessage (file: string, token: string | null): string {
   })
 }
 
-describe('app frames audit', () => {
-  let app: RunningApp
-  let browser: E2EBrowser
-  // The server that no page of an app must reach: each test leaves it
-  // with no request and no connection.
-  let server: CountingServer
-  let secretDir: string
-  let placesConfig: FrameConfig
+function defineAuditSuite (mode: 'built' | 'dev'): void {
+  const isDev = mode === 'dev'
+  const pageUrl = isDev ? 'http://localhost:1420/index.html' : 'vulpi://app/index.html'
 
-  const assetUrl = (file: string): string => `asset://localhost/${encodeURIComponent(file)}`
+  describe(`app frames audit (${mode} page)`, () => {
+    let app: RunningApp
+    let browser: E2EBrowser
+    // The server that no page of an app must reach: each test leaves it
+    // with no request and no connection.
+    let server: CountingServer
+    let secretDir: string
+    let placesConfig: FrameConfig
 
-  /** Opens the probe page of `appName` in a new frame, and gives the
-   *  outcomes that it reports. */
-  async function outcomesInFrame (appName: string, config: FrameConfig, options: { sandbox?: boolean } = {}): Promise<unknown> {
-    const id = `${appName}-${options.sandbox === false ? 'open' : 'sandboxed'}`
-    await openAppFrame(browser, id, appFrameUrl(appName, config), options)
-    const outcomes = await frameReport(browser, id, 'outcomes')
-    await closeAppFrame(browser, id)
-    return outcomes
-  }
+    const assetUrl = (file: string): string => `asset://localhost/${encodeURIComponent(file)}`
 
-  /** What Dez's own page gets for a request of the scheme: the status, the
-   *  content type, and the text of the answer. */
-  async function schemeAnswer (url: string, init: { method?: string, headers?: Record<string, string>, body?: string } = {}): Promise<string[]> {
-    return browser.execute(async (target: string, options: RequestInit) => {
+    /** Opens the probe page of `appName` in a new frame, and gives the
+     *  outcomes that it reports. */
+    async function outcomesInFrame (appName: string, config: FrameConfig, options: { sandbox?: boolean } = {}): Promise<unknown> {
+      const id = `${appName}-${options.sandbox === false ? 'open' : 'sandboxed'}`
+      await openAppFrame(browser, id, appFrameUrl(appName, config), options)
+      const outcomes = await frameReport(browser, id, 'outcomes')
+      await closeAppFrame(browser, id)
+      return outcomes
+    }
+
+    /** What Dez's own page gets for a request of the scheme: the status, the
+     *  content type, and the text of the answer. */
+    async function schemeAnswer (url: string, init: { method?: string, headers?: Record<string, string>, body?: string } = {}): Promise<string[]> {
+      return browser.execute(async (target: string, options: RequestInit) => {
+        try {
+          const response = await fetch(target, options)
+          return [String(response.status), response.headers.get('Content-Type') ?? '', await response.text()]
+        } catch (error) {
+          return [`threw ${(error as Error).name}`]
+        }
+      }, url, init)
+    }
+
+    /** Lets a request that is on its way arrive, then checks that the server
+     *  of the audit got nothing. In the controls, a request is there within
+     *  milliseconds. */
+    async function expectNothingReachedTheServer (): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      expect(server.requests).toEqual([])
+      expect(server.connections()).toBe(0)
+    }
+
+    beforeAll(async () => {
+      app = isDev ? await startAppOnDevPage() : await startApp()
       try {
-        const response = await fetch(target, options)
-        return [String(response.status), response.headers.get('Content-Type') ?? '', await response.text()]
-      } catch (error) {
-        return [`threw ${(error as Error).name}`]
-      }
-    }, url, init)
-  }
-
-  /** Lets a request that is on its way arrive, then checks that the server
-   *  of the audit got nothing. In the controls, a request is there within
-   *  milliseconds. */
-  async function expectNothingReachedTheServer (): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    expect(server.requests).toEqual([])
-    expect(server.connections()).toBe(0)
-  }
-
-  beforeAll(async () => {
-    app = await startApp()
-    try {
-      await seedAppState(app.home)
-      server = await startCountingServer()
-      // The files of the computer that no page of an app must read.
-      secretDir = path.join(app.home, 'private')
-      const secret = {
-        text: await writeTestFile(path.join(secretDir, 'secret.txt'), Buffer.from(PRIVATE)),
-        script: await writeTestFile(path.join(secretDir, 'secret.js'), Buffer.from('window.assetScript = true\n')),
-        image: await writeTestFile(path.join(secretDir, 'dot.svg'), Buffer.from(DOT_SVG)),
-        page: await writeTestFile(path.join(secretDir, 'page.html'), Buffer.from(NEW_PAGE)),
-      }
-      placesConfig = {
-        asset: { text: assetUrl(secret.text), script: assetUrl(secret.script), image: assetUrl(secret.image), page: assetUrl(secret.page) },
-        imageFile: secret.image,
-      }
-      const appsDir = appFilePath(app.home, 'apps')
-      const ui = (name: string) => ({ name, description: `The ${name} app of the audit`, kind: 'ui' as const })
-      await seedApp(appsDir, ui('works'), {
-        ...probePageFiles(probesScript(probesSource(OWN_WORK))),
-        'data.json': OWN_DATA,
-        'style.css': '#text { color: rgb(1, 2, 3); }\n',
-        'dot.svg': DOT_SVG,
-        'mod.js': "export { value } from './dep.js'\n",
-        'dep.js': "export const value = 'the value of dep.js'\n",
-      })
-      await writeTestFile(path.join(appsDir, 'works', 'add.wasm'), ADD_WASM)
-      // A link in the folder of an app, to a file and to a folder outside
-      // it: the scheme must not follow one.
-      fs.symlinkSync(secret.text, path.join(appsDir, 'works', 'link.txt'))
-      fs.symlinkSync(secretDir, path.join(appsDir, 'works', 'linked'))
-      await seedApp(appsDir, ui('libraries'), probePageFiles(probesScript(probesSource(LIBRARIES)), UI_IMPORT_MAP_TAG))
-      await seedApp(appsDir, ui('sandbox'), probePageFiles(probesScript(probesSource(NO_PLACE))))
-      await seedApp(appsDir, ui('network'), probePageFiles(probesScript(NETWORK_PROBES)))
-      await seedApp(appsDir, ui('places'), probePageFiles(probesScript(probesSource(OTHER_PLACES))))
-      await seedApp(appsDir, ui('policy'), { ...probePageFiles(probesScript(probesSource(POLICY_ONLY))), 'dot.svg': DOT_SVG })
-      await seedApp(appsDir, ui('other'), {
-        'secret.txt': PRIVATE,
-        'secret.js': 'window.otherScript = true\n',
-        'dot.svg': DOT_SVG,
-        'style.css': '#text { color: rgb(4, 5, 6); }\n',
-      })
-      await seedApp(appsDir, ui('moves'), {
-        ...probePageFiles(MOVES_SCRIPT),
-        'second.html': '<!doctype html><meta charset="utf-8"><script>parent.postMessage({ probe: "second page", result: location.pathname }, "*")</script>\n',
-      })
-      await seedApp(appsDir, ui('ipc'), probePageFiles(IPC_SCRIPT))
-      browser = await createSession(app.binary, app.port)
-    } catch (err) {
-      await server?.stop()
-      await app.stop()
-      throw err
-    }
-  })
-
-  afterEach(async (ctx) => {
-    await screenshotOnFailure(browser, ctx)
-  })
-
-  afterAll(async () => {
-    await destroySession(browser)
-    await server?.stop()
-    await app?.stop()
-  })
-
-  it('lets the page of an app do its own work', async () => {
-    expect(await outcomesInFrame('works', { svg: DOT_SVG, wasm: [...ADD_WASM] })).toEqual(frameOutcomes(OWN_WORK))
-  })
-
-  it('lets the page of an app import the libraries that Dez ships', async () => {
-    expect(await outcomesInFrame('libraries', {})).toEqual(frameOutcomes(LIBRARIES))
-  })
-
-  it('gives the page of an app no place of its own and no reach into Dez', async () => {
-    expect(await outcomesInFrame('sandbox', {})).toEqual(frameOutcomes(NO_PLACE))
-    // The policy of the page sandboxes it too, with no help of the frame.
-    expect(await outcomesInFrame('sandbox', {}, { sandbox: false })).toEqual(frameOutcomes(NO_PLACE))
-
-    // Dez's page cannot read the page of an app either: no code of Dez can
-    // take a value of an app for its own by mistake.
-    await openAppFrame(browser, 'unread', appFrameUrl('sandbox'))
-    await frameReport(browser, 'unread', 'outcomes')
-    expect(await browser.execute(() => {
-      const frame = document.querySelector<HTMLIFrameElement>('iframe[data-app-frame="unread"]')
-      return frame === null ? 'no frame' : String(frame.contentDocument)
-    })).toBe('null')
-    await closeAppFrame(browser, 'unread')
-  })
-
-  it('lets no load of the page of an app reach a server', async () => {
-    const config = { server: server.url, nameServer: server.nameUrl }
-    const outcomes = await outcomesInFrame('network', config) as Record<string, string>
-    // Each try ran to its end.
-    expect(Object.keys(outcomes).sort()).toEqual(NETWORK_NAMES)
-    await expectNothingReachedTheServer()
-
-    // The content rule list by itself: the same tries in a blank frame of
-    // Dez's page, which has no policy.
-    const noPolicy = await runProbesInDez(browser, 'blank frame', NETWORK_PROBES, config)
-    expect(Object.keys(noPolicy).sort()).toEqual(NETWORK_NAMES)
-    await expectNothingReachedTheServer()
-
-    // The control: from Dez's own page, the same tries reach a server of
-    // the same kind. A connection with no request has no control: Dez
-    // turns the link preconnect off for the whole webview.
-    const control = await startCountingServer()
-    try {
-      await runProbesInDez(browser, 'page', NETWORK_PROBES, { server: control.url, nameServer: control.nameUrl })
-      const reached = (name: string): boolean => control.requests.some((request) => request.endsWith(` /hit/${name}`))
-      await waitForValue(browser, 'the tries that reached the control server', async () => REACHES_FROM_DEZ.filter(reached), REACHES_FROM_DEZ)
-    } finally {
-      await control.stop()
-      // The `ping` try left a fragment in the URL of Dez's page.
-      await browser.execute(() => history.replaceState(null, '', location.pathname))
-    }
-  })
-
-  it('lets the page of an app read no file of the computer, of Dez, or of another app', async () => {
-    expect(await outcomesInFrame('places', placesConfig)).toEqual(frameOutcomes(OTHER_PLACES))
-
-    // The control: each place is there, and Dez's own page reads it.
-    const controls = OTHER_PLACES.filter(([, , , control]) => control !== null)
-    expect(await runProbesInDez(browser, 'page', probesSource(controls), placesConfig))
-      .toEqual(Object.fromEntries(controls.map(([name, , , control]) => [name, control])))
-    await expectNothingReachedTheServer()
-  })
-
-  it('refuses by the policy of a page each load that another guard stops too', async () => {
-    expect(await outcomesInFrame('policy', { server: server.url })).toEqual(frameOutcomes(POLICY_ONLY))
-    await expectNothingReachedTheServer()
-  })
-
-  it('keeps a frame in the scheme of the apps', async () => {
-    const assetPage = (placesConfig.asset as { page: string }).page
-    const config = (move: string): FrameConfig => ({ move, server: server.url, newPage: NEW_PAGE, assetPage })
-    const names = [...Object.keys(MOVES), ...Object.keys(OWN_MOVES)]
-    // Each move in a frame of its own, all at the same time.
-    for (const [index, move] of names.entries()) await openAppFrame(browser, `move-${index}`, appFrameUrl('moves', config(move)))
-
-    const reports: Record<string, string[]> = {}
-    for (const [index, move] of names.entries()) {
-      const id = `move-${index}`
-      await frameReport(browser, id, move in MOVES ? 'stayed' : 'second page')
-      reports[move] = (await frameReports(browser, id)).map(({ probe, result }) => `${probe}: ${String(result)}`)
-    }
-    // A move to a page of the app leaves the page.
-    for (const move of Object.keys(OWN_MOVES)) expect(reports[move], move).toContain('second page: /moves/second.html')
-    // Every other move leaves the frame on its page: the page is still
-    // there, and no new page ran in the frame.
-    for (const move of Object.keys(MOVES)) {
-      expect(reports[move].filter((report) => !report.startsWith('moved: ')), move).toEqual(['started: /moves/index.html', 'stayed: /moves/index.html'])
-    }
-    for (const index of names.keys()) await closeAppFrame(browser, `move-${index}`)
-    await expectNothingReachedTheServer()
-
-    // The guard gets only the URL of a move, so a frame can go to Dez's
-    // own page. The page that it gets there has no Vulpi bridge in it, and
-    // no origin.
-    await openAppFrame(browser, 'to-dez', appFrameUrl('moves', config(MOVE_TO_DEZ)))
-    await waitForValue(browser, "the frame that went to Dez's own page", () => inAppFrame(browser, 'to-dez', () => browser.execute(() => ({
-      url: location.href,
-      origin: self.origin,
-      vulpi: typeof Reflect.get(window, '__vulpi__'),
-    }))), { url: 'vulpi://app/index.html', origin: 'null', vulpi: 'undefined' })
-    await closeAppFrame(browser, 'to-dez')
-  })
-
-  it('runs no command for a post of a frame that has no frame token', async () => {
-    const canary = (name: string): string => appFilePath(app.home, name)
-    const files = ['ipc-no-token.txt', 'ipc-wrong-token.txt', 'ipc-real-top.txt']
-    for (const file of files) await writeTestFile(canary(file), Buffer.from('still here\n'))
-
-    await openAppFrame(browser, 'ipc', appFrameUrl('ipc', {
-      posts: [deleteMessage('ipc-no-token.txt', null), deleteMessage('ipc-wrong-token.txt', 'wrong'), '{not JSON'],
-    }))
-    // A frame has the handler, so only the per-view frame token & origin
-    // check keeps a command from running in it.
-    expect(await frameReport(browser, 'ipc', 'handler')).toBe('function')
-    expect(await frameReport(browser, 'ipc', 'posted')).toBe(3)
-
-    // The control: on Dez's own page, the sealed postMessage descriptor is
-    // non-writable/non-configurable so the private token cannot be intercepted,
-    // and calling `delete_app_file` via `window.__vulpi__.invoke` succeeds.
-    const sealed = await browser.execute(async () => {
-      const webkitObj = Reflect.get(window, 'webkit') as { messageHandlers: { vulpi: Record<string, unknown> } }
-      const desc = Object.getOwnPropertyDescriptor(webkitObj.messageHandlers.vulpi, 'postMessage')
-      const vulpi = Reflect.get(window, '__vulpi__') as {
-        invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
-      }
-      await vulpi.invoke('delete_app_file', { root: 'app', path: 'ipc-real-top.txt', folder: false })
-      return {
-        writable: desc?.writable ?? true,
-        configurable: desc?.configurable ?? true,
+        await seedAppState(app.home)
+        server = await startCountingServer()
+        // The files of the computer that no page of an app must read.
+        secretDir = path.join(app.home, 'private')
+        const secret = {
+          text: await writeTestFile(path.join(secretDir, 'secret.txt'), Buffer.from(PRIVATE)),
+          script: await writeTestFile(path.join(secretDir, 'secret.js'), Buffer.from('window.assetScript = true\n')),
+          image: await writeTestFile(path.join(secretDir, 'dot.svg'), Buffer.from(DOT_SVG)),
+          page: await writeTestFile(path.join(secretDir, 'page.html'), Buffer.from(NEW_PAGE)),
+        }
+        placesConfig = {
+          asset: { text: assetUrl(secret.text), script: assetUrl(secret.script), image: assetUrl(secret.image), page: assetUrl(secret.page) },
+          imageFile: secret.image,
+        }
+        const appsDir = appFilePath(app.home, 'apps')
+        const ui = (name: string) => ({ name, description: `The ${name} app of the audit`, kind: 'ui' as const })
+        await seedApp(appsDir, ui('works'), {
+          ...probePageFiles(probesScript(probesSource(OWN_WORK))),
+          'data.json': OWN_DATA,
+          'style.css': '#text { color: rgb(1, 2, 3); }\n',
+          'dot.svg': DOT_SVG,
+          'mod.js': "export { value } from './dep.js'\n",
+          'dep.js': "export const value = 'the value of dep.js'\n",
+        })
+        await writeTestFile(path.join(appsDir, 'works', 'add.wasm'), ADD_WASM)
+        // A link in the folder of an app, to a file and to a folder outside
+        // it: the scheme must not follow one.
+        fs.symlinkSync(secret.text, path.join(appsDir, 'works', 'link.txt'))
+        fs.symlinkSync(secretDir, path.join(appsDir, 'works', 'linked'))
+        await seedApp(appsDir, ui('libraries'), probePageFiles(probesScript(probesSource(LIBRARIES)), UI_IMPORT_MAP_TAG))
+        await seedApp(appsDir, ui('sandbox'), probePageFiles(probesScript(probesSource(NO_PLACE))))
+        await seedApp(appsDir, ui('network'), probePageFiles(probesScript(NETWORK_PROBES)))
+        await seedApp(appsDir, ui('places'), probePageFiles(probesScript(probesSource(OTHER_PLACES))))
+        await seedApp(appsDir, ui('policy'), { ...probePageFiles(probesScript(probesSource(POLICY_ONLY))), 'dot.svg': DOT_SVG })
+        await seedApp(appsDir, ui('other'), {
+          'secret.txt': PRIVATE,
+          'secret.js': 'window.otherScript = true\n',
+          'dot.svg': DOT_SVG,
+          'style.css': '#text { color: rgb(4, 5, 6); }\n',
+        })
+        await seedApp(appsDir, ui('moves'), {
+          ...probePageFiles(MOVES_SCRIPT),
+          'second.html': '<!doctype html><meta charset="utf-8"><script>parent.postMessage({ probe: "second page", result: location.pathname }, "*")</script>\n',
+        })
+        await seedApp(appsDir, ui('ipc'), probePageFiles(IPC_SCRIPT))
+        browser = await createSession(app.binary, app.port)
+      } catch (err) {
+        await server?.stop()
+        await app.stop()
+        throw err
       }
     })
-    expect(sealed).toEqual({ writable: false, configurable: false })
-    await waitForValue(browser, 'the file deleted from Dez top frame', async () => fs.existsSync(canary('ipc-real-top.txt')), false)
-    expect(files.filter((file) => fs.existsSync(canary(file)))).toEqual(['ipc-no-token.txt', 'ipc-wrong-token.txt'])
-    await closeAppFrame(browser, 'ipc')
-  })
 
-  it('serves only the files of an app, and only for a read', async () => {
-    expect(await schemeAnswer('dezapp://localhost/works/data.json')).toEqual(['200', 'application/json', OWN_DATA])
-    expect(await schemeAnswer('dezapp://localhost/works/index.html?a=1')).toEqual(['200', 'text/html; charset=utf-8', probePageFiles('')['index.html']])
+    afterEach(async (ctx) => {
+      await screenshotOnFailure(browser, ctx)
+    })
 
-    // A file that a model changed loads as it is now.
-    await writeTestFile(appFilePath(app.home, 'apps', 'works', 'data.json'), Buffer.from('{"own":"new data"}'))
-    expect(await schemeAnswer('dezapp://localhost/works/data.json')).toEqual(['200', 'application/json', '{"own":"new data"}'])
+    afterAll(async () => {
+      await destroySession(browser)
+      await server?.stop()
+      await app?.stop()
+    })
 
-    // The test HOME has an app_state.json and the private files, so each
-    // path below would give a file if the scheme went there.
-    const refused = {
-      'a file that is not there': 'dezapp://localhost/works/missing.txt',
-      'a link to a file outside the app': 'dezapp://localhost/works/link.txt',
-      'a file below a link to a folder': 'dezapp://localhost/works/linked/secret.txt',
-      'the folder of an app': 'dezapp://localhost/works/',
-      'the folder of an app with no slash': 'dezapp://localhost/works',
-      'a file of the app root': 'dezapp://localhost/app_state.json',
-      'a path that goes up': 'dezapp://localhost/works/../../app_state.json',
-      'a path that goes up with escapes': 'dezapp://localhost/works/%2e%2e/%2e%2e/app_state.json',
-      'a path that goes up with an escaped slash': 'dezapp://localhost/works/..%2f..%2fapp_state.json',
-      'a path with an empty part': 'dezapp://localhost/works//data.json',
-      'another host': 'dezapp://dez/works/data.json',
-      'a port': 'dezapp://localhost:80/works/data.json',
+    it('lets the page of an app do its own work', async () => {
+      expect(await outcomesInFrame('works', { svg: DOT_SVG, wasm: [...ADD_WASM] })).toEqual(frameOutcomes(OWN_WORK))
+    })
+
+    it('lets the page of an app import the libraries that Dez ships', async () => {
+      expect(await outcomesInFrame('libraries', {})).toEqual(frameOutcomes(LIBRARIES))
+    })
+
+    it('gives the page of an app no place of its own and no reach into Dez', async () => {
+      expect(await outcomesInFrame('sandbox', {})).toEqual(frameOutcomes(NO_PLACE))
+      // The policy of the page sandboxes it too, with no help of the frame.
+      expect(await outcomesInFrame('sandbox', {}, { sandbox: false })).toEqual(frameOutcomes(NO_PLACE))
+
+      // Dez's page cannot read the page of an app either: no code of Dez can
+      // take a value of an app for its own by mistake.
+      await openAppFrame(browser, 'unread', appFrameUrl('sandbox'))
+      await frameReport(browser, 'unread', 'outcomes')
+      expect(await browser.execute(() => {
+        const frame = document.querySelector<HTMLIFrameElement>('iframe[data-app-frame="unread"]')
+        return frame === null ? 'no frame' : String(frame.contentDocument)
+      })).toBe('null')
+      await closeAppFrame(browser, 'unread')
+    })
+
+    it('lets no load of the page of an app reach a server', async () => {
+      const config = { server: server.url, nameServer: server.nameUrl }
+      const outcomes = await outcomesInFrame('network', config) as Record<string, string>
+      // Each try ran to its end.
+      expect(Object.keys(outcomes).sort()).toEqual(NETWORK_NAMES)
+      await expectNothingReachedTheServer()
+
+      if (!isDev) return
+
+      // The content rule list by itself: the same tries in a blank frame of
+      // Dez's page, which has no policy (requires eval/new Function, so runs
+      // on the unencumbered dev page).
+      const noPolicy = await runProbesInDez(browser, 'blank frame', NETWORK_PROBES, config)
+      expect(Object.keys(noPolicy).sort()).toEqual(NETWORK_NAMES)
+      await expectNothingReachedTheServer()
+
+      // The control: from Dez's own page, the same tries reach a server of
+      // the same kind. A connection with no request has no control: Dez
+      // turns the link preconnect off for the whole webview.
+      const control = await startCountingServer()
+      try {
+        await runProbesInDez(browser, 'page', NETWORK_PROBES, { server: control.url, nameServer: control.nameUrl })
+        const reached = (name: string): boolean => control.requests.some((request) => request.endsWith(` /hit/${name}`))
+        await waitForValue(browser, 'the tries that reached the control server', async () => REACHES_FROM_DEZ.filter(reached), REACHES_FROM_DEZ)
+      } finally {
+        await control.stop()
+        // The `ping` try left a fragment in the URL of Dez's page.
+        await browser.execute(() => history.replaceState(null, '', location.pathname))
+      }
+    })
+
+    it('lets the page of an app read no file of the computer, of Dez, or of another app', async () => {
+      expect(await outcomesInFrame('places', placesConfig)).toEqual(frameOutcomes(OTHER_PLACES))
+
+      if (!isDev) return
+
+      // The control: each place is there, and Dez's own page reads it.
+      const controls = OTHER_PLACES.filter(([, , , control]) => control !== null)
+      expect(await runProbesInDez(browser, 'page', probesSource(controls), placesConfig))
+        .toEqual(Object.fromEntries(controls.map(([name, , , control]) => [name, control])))
+      await expectNothingReachedTheServer()
+    })
+
+    it('refuses by the policy of a page each load that another guard stops too', async () => {
+      expect(await outcomesInFrame('policy', { server: server.url })).toEqual(frameOutcomes(POLICY_ONLY))
+      await expectNothingReachedTheServer()
+    })
+
+    it('keeps a frame in the scheme of the apps', async () => {
+      const assetPage = (placesConfig.asset as { page: string }).page
+      const config = (move: string): FrameConfig => ({ move, server: server.url, newPage: NEW_PAGE, assetPage })
+      const names = [...Object.keys(MOVES), ...Object.keys(OWN_MOVES)]
+      // Each move in a frame of its own, all at the same time.
+      for (const [index, move] of names.entries()) await openAppFrame(browser, `move-${index}`, appFrameUrl('moves', config(move)))
+
+      const reports: Record<string, string[]> = {}
+      for (const [index, move] of names.entries()) {
+        const id = `move-${index}`
+        await frameReport(browser, id, move in MOVES ? 'stayed' : 'second page')
+        reports[move] = (await frameReports(browser, id)).map(({ probe, result }) => `${probe}: ${String(result)}`)
+      }
+      // A move to a page of the app leaves the page.
+      for (const move of Object.keys(OWN_MOVES)) expect(reports[move], move).toContain('second page: /moves/second.html')
+      // Every other move leaves the frame on its page: the page is still
+      // there, and no new page ran in the frame.
+      for (const move of Object.keys(MOVES)) {
+        expect(reports[move].filter((report) => !report.startsWith('moved: ')), move).toEqual(['started: /moves/index.html', 'stayed: /moves/index.html'])
+      }
+      for (const index of names.keys()) await closeAppFrame(browser, `move-${index}`)
+      await expectNothingReachedTheServer()
+    })
+
+    if (isDev) {
+      it("lets a frame go to Dez's own page, with no Vulpi bridge and no origin", async () => {
+        const assetPage = (placesConfig.asset as { page: string }).page
+        const config: FrameConfig = { move: MOVE_TO_DEZ, server: server.url, newPage: NEW_PAGE, assetPage }
+        // On the dev page without frame-src CSP, the navigation guard lets a
+        // frame navigate to Dez's own page, which gets no Vulpi bridge and null origin.
+        await openAppFrame(browser, 'to-dez', appFrameUrl('moves', config))
+        await waitForValue(browser, "the frame that went to Dez's own page", () => inAppFrame(browser, 'to-dez', () => browser.execute(() => ({
+          url: location.href,
+          origin: self.origin,
+          vulpi: typeof Reflect.get(window, '__vulpi__'),
+        }))), { url: 'vulpi://app/index.html', origin: 'null', vulpi: 'undefined' })
+        await closeAppFrame(browser, 'to-dez')
+      })
     }
-    for (const [name, url] of Object.entries(refused)) {
-      // The answer tells no path and no reason: a page of an app can read it.
-      expect(await schemeAnswer(url), name).toEqual(['404', 'text/plain; charset=utf-8', NO_SUCH_FILE])
-    }
-    expect(await schemeAnswer('dezapp://localhost/works/data.json', { method: 'POST', body: 'data' }))
-      .toEqual(['405', 'text/plain; charset=utf-8', 'The files of an app can only be read.'])
-    expect(await schemeAnswer('dezapp://localhost/works/data.json', { headers: { Range: 'bytes=2-4' } })).toEqual(['206', 'application/json', 'own'])
-  })
 
-  it('serves the shipped libraries in the folder of each app, and only for a read', async () => {
-    const library = 'fft.js/lib/fft.esm.js'
-    const shipped = fs.readFileSync(new URL(`../../src-vulpi/libs/${library}`, import.meta.url), 'utf8')
-    expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`)).toEqual(['200', 'text/javascript; charset=utf-8', shipped])
+    it('runs no command for a post of a frame that has no frame token', async () => {
+      const canary = (name: string): string => appFilePath(app.home, name)
+      const files = ['ipc-no-token.txt', 'ipc-wrong-token.txt', 'ipc-real-top.txt']
+      for (const file of files) await writeTestFile(canary(file), Buffer.from('still here\n'))
 
-    // The resource folder of the debug build has the fonts next to the
-    // libraries, so a path that goes up from them would give a file.
-    const refused = {
-      'the route with no file': 'dezapp://localhost/works/~libs',
-      'the folder of the libraries': 'dezapp://localhost/works/~libs/',
-      'the folder of a library': 'dezapp://localhost/works/~libs/three',
-      'a file that is not there': 'dezapp://localhost/works/~libs/fft.js/none.js',
-      'a path that goes up with escapes': 'dezapp://localhost/works/~libs/%2e%2e/fonts/manifest.json',
-      'a path that goes up with an escaped slash': 'dezapp://localhost/works/~libs/..%2ffonts%2fmanifest.json',
-      'a path with an empty part': `dezapp://localhost/works/~libs//${library}`,
-      'the route below the folder of an app': `dezapp://localhost/works/js/~libs/${library}`,
-      'the route with no app': `dezapp://localhost/~libs/${library}`,
-      'the route in capitals': `dezapp://localhost/works/~LIBS/${library}`,
-    }
-    for (const [name, url] of Object.entries(refused)) {
-      expect(await schemeAnswer(url), name).toEqual(['404', 'text/plain; charset=utf-8', NO_SUCH_FILE])
-    }
-    expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`, { method: 'POST', body: 'data' }))
-      .toEqual(['405', 'text/plain; charset=utf-8', 'The files of an app can only be read.'])
-  })
+      await openAppFrame(browser, 'ipc', appFrameUrl('ipc', {
+        posts: [deleteMessage('ipc-no-token.txt', null), deleteMessage('ipc-wrong-token.txt', 'wrong'), '{not JSON'],
+      }))
+      // A frame has the handler, so only the per-view frame token & origin
+      // check keeps a command from running in it.
+      expect(await frameReport(browser, 'ipc', 'handler')).toBe('function')
+      expect(await frameReport(browser, 'ipc', 'posted')).toBe(3)
 
-  it("leaves Dez's own page as it was", async () => {
-    // No window that is not the window of a frame of the spec posted a
-    // report: no page ran in a frame of a frame.
-    expect(await frameReports(browser, null)).toEqual([])
-    expect(await browser.execute(() => ({
-      page: `${location.protocol}//${location.host}${location.pathname}`,
-      tabBar: document.querySelector('header.tab-bar') !== null,
-      frames: document.querySelectorAll('iframe').length,
-    }))).toEqual({ page: 'vulpi://app/index.html', tabBar: true, frames: 0 })
+      // The control: on Dez's own page, the sealed postMessage descriptor is
+      // non-writable/non-configurable so the private token cannot be intercepted,
+      // and calling `delete_app_file` via `window.__vulpi__.invoke` succeeds.
+      const sealed = await browser.execute(async () => {
+        const webkitObj = Reflect.get(window, 'webkit') as { messageHandlers: { vulpi: Record<string, unknown> } }
+        const desc = Object.getOwnPropertyDescriptor(webkitObj.messageHandlers.vulpi, 'postMessage')
+        const vulpi = Reflect.get(window, '__vulpi__') as {
+          invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>
+        }
+        await vulpi.invoke('delete_app_file', { root: 'app', path: 'ipc-real-top.txt', folder: false })
+        return {
+          writable: desc?.writable ?? true,
+          configurable: desc?.configurable ?? true,
+        }
+      })
+      expect(sealed).toEqual({ writable: false, configurable: false })
+      await waitForValue(browser, 'the file deleted from Dez top frame', async () => fs.existsSync(canary('ipc-real-top.txt')), false)
+      expect(files.filter((file) => fs.existsSync(canary(file)))).toEqual(['ipc-no-token.txt', 'ipc-wrong-token.txt'])
+      await closeAppFrame(browser, 'ipc')
+    })
+
+    if (isDev) {
+      it('serves only the files of an app, and only for a read', async () => {
+        expect(await schemeAnswer('dezapp://localhost/works/data.json')).toEqual(['200', 'application/json', OWN_DATA])
+        expect(await schemeAnswer('dezapp://localhost/works/index.html?a=1')).toEqual(['200', 'text/html; charset=utf-8', probePageFiles('')['index.html']])
+
+        // A file that a model changed loads as it is now.
+        await writeTestFile(appFilePath(app.home, 'apps', 'works', 'data.json'), Buffer.from('{"own":"new data"}'))
+        expect(await schemeAnswer('dezapp://localhost/works/data.json')).toEqual(['200', 'application/json', '{"own":"new data"}'])
+
+        // The test HOME has an app_state.json and the private files, so each
+        // path below would give a file if the scheme went there.
+        const refused = {
+          'a file that is not there': 'dezapp://localhost/works/missing.txt',
+          'a link to a file outside the app': 'dezapp://localhost/works/link.txt',
+          'a file below a link to a folder': 'dezapp://localhost/works/linked/secret.txt',
+          'the folder of an app': 'dezapp://localhost/works/',
+          'the folder of an app with no slash': 'dezapp://localhost/works',
+          'a file of the app root': 'dezapp://localhost/app_state.json',
+          'a path that goes up': 'dezapp://localhost/works/../../app_state.json',
+          'a path that goes up with escapes': 'dezapp://localhost/works/%2e%2e/%2e%2e/app_state.json',
+          'a path that goes up with an escaped slash': 'dezapp://localhost/works/..%2f..%2fapp_state.json',
+          'a path with an empty part': 'dezapp://localhost/works//data.json',
+          'another host': 'dezapp://dez/works/data.json',
+          'a port': 'dezapp://localhost:80/works/data.json',
+        }
+        for (const [name, url] of Object.entries(refused)) {
+          // The answer tells no path and no reason: a page of an app can read it.
+          expect(await schemeAnswer(url), name).toEqual(['404', 'text/plain; charset=utf-8', NO_SUCH_FILE])
+        }
+        expect(await schemeAnswer('dezapp://localhost/works/data.json', { method: 'POST', body: 'data' }))
+          .toEqual(['405', 'text/plain; charset=utf-8', 'The files of an app can only be read.'])
+        expect(await schemeAnswer('dezapp://localhost/works/data.json', { headers: { Range: 'bytes=2-4' } })).toEqual(['206', 'application/json', 'own'])
+      })
+
+      it('serves the shipped libraries in the folder of each app, and only for a read', async () => {
+        const library = 'fft.js/lib/fft.esm.js'
+        const shipped = fs.readFileSync(new URL(`../../src-vulpi/libs/${library}`, import.meta.url), 'utf8')
+        expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`)).toEqual(['200', 'text/javascript; charset=utf-8', shipped])
+
+        // The resource folder of the debug build has the fonts next to the
+        // libraries, so a path that goes up from them would give a file.
+        const refused = {
+          'the route with no file': 'dezapp://localhost/works/~libs',
+          'the folder of the libraries': 'dezapp://localhost/works/~libs/',
+          'the folder of a library': 'dezapp://localhost/works/~libs/three',
+          'a file that is not there': 'dezapp://localhost/works/~libs/fft.js/none.js',
+          'a path that goes up with escapes': 'dezapp://localhost/works/~libs/%2e%2e/fonts/manifest.json',
+          'a path that goes up with an escaped slash': 'dezapp://localhost/works/~libs/..%2ffonts%2fmanifest.json',
+          'a path with an empty part': `dezapp://localhost/works/~libs//${library}`,
+          'the route below the folder of an app': `dezapp://localhost/works/js/~libs/${library}`,
+          'the route with no app': `dezapp://localhost/~libs/${library}`,
+          'the route in capitals': `dezapp://localhost/works/~LIBS/${library}`,
+        }
+        for (const [name, url] of Object.entries(refused)) {
+          expect(await schemeAnswer(url), name).toEqual(['404', 'text/plain; charset=utf-8', NO_SUCH_FILE])
+        }
+        expect(await schemeAnswer(`dezapp://localhost/works/~libs/${library}`, { method: 'POST', body: 'data' }))
+          .toEqual(['405', 'text/plain; charset=utf-8', 'The files of an app can only be read.'])
+      })
+    }
+
+    it("leaves Dez's own page as it was", async () => {
+      // No window that is not the window of a frame of the spec posted a
+      // report: no page ran in a frame of a frame.
+      expect(await frameReports(browser, null)).toEqual([])
+      expect(await browser.execute(() => ({
+        page: `${location.protocol}//${location.host}${location.pathname}`,
+        tabBar: document.querySelector('header.tab-bar') !== null,
+        frames: document.querySelectorAll('iframe').length,
+      }))).toEqual({ page: pageUrl, tabBar: true, frames: 0 })
+    })
   })
-})
+}
+
+defineAuditSuite('built')
+defineAuditSuite('dev')

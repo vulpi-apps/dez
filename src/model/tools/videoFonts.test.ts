@@ -14,7 +14,7 @@ function workFont(name: string): RunFont {
   return { kind: 'work', file: name, path: appsPath(`/work/${name}`, 'fonts', CONVERSATION_ID) }
 }
 
-const fonts = (text: string, sections = FONT_CONVERSATION) => fontsArgument({ fonts: text }, CONVERSATION_ID, conversationAssets(sections), 'Dez started no job.')
+const fonts = (text: string, sections = FONT_CONVERSATION) => fontsArgument({ fonts: text }, CONVERSATION_ID, conversationAssets(sections, '/home/u/.config/dez'), 'Dez started no job.')
 
 const FOCO_FONT: RunFont = { kind: 'asset', id: 'g', file: 'g.ttf', path: FOCO.src }
 
@@ -30,7 +30,7 @@ describe('the shipped fonts', () => {
 describe('fontsArgument', () => {
   it('gives each named font once, in the order of the call', () => {
     expect(fonts(' NotoSans-Bold.ttf,NotoSansArabic-Regular.ttf  NotoSans-Bold.ttf\n')).toStrictEqual(FONTS.map(shipped))
-    expect(fontsArgument({}, CONVERSATION_ID, conversationAssets(CONVERSATION), '')).toStrictEqual([])
+    expect(fontsArgument({}, CONVERSATION_ID, conversationAssets(CONVERSATION, '/home/u/.config/dez'), '')).toStrictEqual([])
   })
 
   it('refuses a name of no shipped font, a name with a folder, and a name in another case, and lists the shipped names', () => {

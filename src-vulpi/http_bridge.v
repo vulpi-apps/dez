@@ -186,8 +186,8 @@ fn response_headers_pairs(h http.Header) [][]string {
 }
 
 pub fn format_http_error(prefix string, url string, err IError) string {
-	safe_url := redact_url_for_error(url)
-	mut msg := err.msg()
+	safe_url := sanitize_utf8_lossy(redact_url_for_error(url))
+	mut msg := sanitize_utf8_lossy(err.msg())
 	if url.len > 0 && msg.contains(url) {
 		msg = msg.replace(url, safe_url)
 	}
@@ -195,32 +195,62 @@ pub fn format_http_error(prefix string, url string, err IError) string {
 }
 
 pub fn http_request(input HttpRequestInput) !HttpBridgeResponse {
-	_ := validate_external_url(input.url)!
-	method := parse_http_method(input.method)!
-	header := build_request_headers(input.headers)!
+	mut cur_url := input.url
+	mut cur_method := parse_http_method(input.method)!
+	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
 	timeout_ms := clamp_timeout_ms(input.timeout, http_default_timeout_ms)
 	max_bytes := clamp_max_bytes(input.max_bytes, http_default_max_bytes, http_default_download_max_bytes)
 	dur := time.Duration(timeout_ms) * time.millisecond
-	mut req := http.Request{
-		method:               method
-		url:                  input.url
-		header:               header
-		user_agent:           ''
-		data:                 input.body or { '' }
-		read_timeout:         dur
-		write_timeout:        dur
-		stop_receiving_limit: i64(max_bytes) + 1
+	ssl_cfg := stream_ssl_connect_config()!
+
+	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
+		parsed := validate_external_url(cur_url)!
+		header := build_request_headers(cur_headers)!
+		mut req := http.Request{
+			method:               cur_method
+			url:                  cur_url
+			header:               header
+			user_agent:           ''
+			data:                 cur_body
+			read_timeout:         dur
+			write_timeout:        dur
+			validate:             ssl_cfg.validate
+			verify:               ssl_cfg.verify
+			allow_redirect:       false
+			stop_receiving_limit: i64(max_bytes) + 1
+		}
+		resp := req.do() or { return error(format_http_error('HTTP request failed', cur_url, err)) }
+		if resp.status_code in [301, 302, 303, 307, 308] {
+			if loc := resp.header.get(.location) {
+				if redirect_idx == http_max_redirects {
+					return error('Too many redirects.')
+				}
+				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
+				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
+				resolved := next_url.resolve_reference(parsed_loc)!
+				if !same_http_origin(parsed, resolved) {
+					cur_headers = strip_sensitive_redirect_headers(cur_headers)
+				}
+				cur_url = resolved.str()
+				if resp.status_code in [301, 302, 303] && cur_method != .head {
+					cur_method = .get
+					cur_body = ''
+				}
+				continue
+			}
+		}
+		if u64(resp.body.len) > max_bytes {
+			return error('HTTP response exceeds maximum allowed size (${max_bytes} bytes).')
+		}
+		return HttpBridgeResponse{
+			status:      u16(resp.status_code)
+			status_text: resp.status_msg
+			headers:     response_headers_pairs(resp.header)
+			body:        resp.body.bytes()
+		}
 	}
-	resp := req.do() or { return error(format_http_error('HTTP request failed', input.url, err)) }
-	if u64(resp.body.len) > max_bytes {
-		return error('HTTP response exceeds maximum allowed size (${max_bytes} bytes).')
-	}
-	return HttpBridgeResponse{
-		status:      u16(resp.status_code)
-		status_text: resp.status_msg
-		headers:     response_headers_pairs(resp.header)
-		body:        resp.body.bytes()
-	}
+	return error('Too many redirects.')
 }
 
 // --- Download with DownloadRule ---
@@ -402,9 +432,17 @@ fn download_eof_body(mut conn net.Connection, mut handle ActiveStream, mut ctx D
 			break
 		}
 		if n <= 0 {
+			if handle.is_cancelled() {
+				ctx.failed = 'Download cancelled.'
+				return error(ctx.failed)
+			}
 			break
 		}
 		ctx.handle_chunk(buf[..n], status_code)!
+	}
+	if handle.is_cancelled() {
+		ctx.failed = 'Download cancelled.'
+		return error(ctx.failed)
 	}
 }
 
@@ -481,79 +519,93 @@ fn download_chunked_body(mut conn net.Connection, mut handle ActiveStream, mut c
 	}
 }
 
-fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx DownloadContext, dur time.Duration) !(HttpResponseHead, bool) {
-	mut cur_url := input.url
-	mut cur_method := parse_http_method(input.method)!
-	mut cur_body := input.body or { '' }
+fn execute_download_hop(cur_url string, cur_method http.Method, cur_headers map[string]string, cur_body string, mut handle ActiveStream, mut ctx DownloadContext, dur time.Duration) !(HttpResponseHead, urllib.URL, ?string) {
+	if handle.is_cancelled() {
+		ctx.failed = 'Download cancelled.'
+		return error(ctx.failed)
+	}
+	parsed := validate_external_url(cur_url)!
+	mut conn, sock := dial_stream_connection(parsed, dur)!
+	handle.set_sock_handle(sock)
+	defer {
+		handle.clear_sock_handle()
+		conn.close() or {}
+	}
+	send_http1_request(mut conn, cur_method, parsed, cur_headers, cur_body)!
 
-	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
+	mut head_buf := []u8{cap: 4096}
+	mut rbuf := []u8{len: 8192}
+	mut body_start := -1
+	for {
 		if handle.is_cancelled() {
 			ctx.failed = 'Download cancelled.'
 			return error(ctx.failed)
 		}
-		parsed := validate_external_url(cur_url)!
-		mut conn := dial_stream_connection(parsed, dur)!
-		handle.set_conn(conn)
-		defer {
-			conn.close() or {}
+		n := conn.read(mut rbuf) or { return error('Failed reading response headers: ${err}') }
+		if n <= 0 {
+			return error('Connection closed before response headers completed.')
 		}
-		send_http1_request(mut conn, cur_method, parsed, input.headers, cur_body)!
-
-		mut head_buf := []u8{cap: 4096}
-		mut rbuf := []u8{len: 8192}
-		mut body_start := -1
-		for {
-			if handle.is_cancelled() {
-				ctx.failed = 'Download cancelled.'
-				return error(ctx.failed)
-			}
-			n := conn.read(mut rbuf) or { return error('Failed reading response headers: ${err}') }
-			if n <= 0 {
-				return error('Connection closed before response headers completed.')
-			}
-			head_buf << rbuf[..n]
-			if head_buf.len > http_max_header_bytes {
-				return error('Response headers exceeded maximum size.')
-			}
-			s := head_buf.bytestr()
-			if idx := s.index('\r\n\r\n') {
-				body_start = idx + 4
-				break
-			}
+		head_buf << rbuf[..n]
+		if head_buf.len > http_max_header_bytes {
+			return error('Response headers exceeded maximum size.')
 		}
+		s := head_buf.bytestr()
+		if idx := s.index('\r\n\r\n') {
+			body_start = idx + 4
+			break
+		}
+	}
 
-		head_str := head_buf[..body_start - 4].bytestr()
-		head, is_chunked, content_length := parse_response_head_bytes(head_str)!
+	head_str := head_buf[..body_start - 4].bytestr()
+	head, is_chunked, content_length := parse_response_head_bytes(head_str)!
 
-		if head.status in [u16(301), u16(302), u16(303), u16(307), u16(308)] {
-			if loc := find_header_value(head.headers, 'location') {
-				if redirect_idx == http_max_redirects {
-					return error('Too many redirects.')
-				}
-				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
-				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
-				resolved := next_url.resolve_reference(parsed_loc)!
-				cur_url = resolved.str()
-				if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
-					cur_method = .get
-					cur_body = ''
-				}
-				continue
+	if head.status in [u16(301), u16(302), u16(303), u16(307), u16(308)] {
+		if loc := find_header_value(head.headers, 'location') {
+			return head, parsed, loc
+		}
+	}
+
+	leftover := head_buf[body_start..].clone()
+	if cur_method == .head || head.status == 204 || head.status == 304 {
+		return head, parsed, none
+	}
+
+	status_i := int(head.status)
+	if is_chunked {
+		download_chunked_body(mut conn, mut handle, mut ctx, status_i, leftover)!
+	} else if content_length >= 0 {
+		download_fixed_body(mut conn, mut handle, mut ctx, status_i, leftover, u64(content_length))!
+	} else {
+		download_eof_body(mut conn, mut handle, mut ctx, status_i, leftover)!
+	}
+	return head, parsed, none
+}
+
+fn execute_download(input HttpDownloadInput, mut handle ActiveStream, mut ctx DownloadContext, dur time.Duration) !(HttpResponseHead, bool) {
+	mut cur_url := input.url
+	mut cur_method := parse_http_method(input.method)!
+	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
+
+	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
+		head, parsed, loc_opt := execute_download_hop(cur_url, cur_method, cur_headers,
+			cur_body, mut handle, mut ctx, dur)!
+		if loc := loc_opt {
+			if redirect_idx == http_max_redirects {
+				return error('Too many redirects.')
 			}
-		}
-
-		leftover := head_buf[body_start..].clone()
-		if cur_method == .head || head.status == 204 || head.status == 304 {
-			return head, true
-		}
-
-		status_i := int(head.status)
-		if is_chunked {
-			download_chunked_body(mut conn, mut handle, mut ctx, status_i, leftover)!
-		} else if content_length >= 0 {
-			download_fixed_body(mut conn, mut handle, mut ctx, status_i, leftover, u64(content_length))!
-		} else {
-			download_eof_body(mut conn, mut handle, mut ctx, status_i, leftover)!
+			next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
+			parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
+			resolved := next_url.resolve_reference(parsed_loc)!
+			if !same_http_origin(parsed, resolved) {
+				cur_headers = strip_sensitive_redirect_headers(cur_headers)
+			}
+			cur_url = resolved.str()
+			if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
+				cur_method = .get
+				cur_body = ''
+			}
+			continue
 		}
 		return head, true
 	}
@@ -710,9 +762,9 @@ pub type StreamEmitFn = fn (event_json string)
 @[heap]
 struct ActiveStream {
 mut:
-	mu        sync.Mutex
-	cancelled bool
-	conn      ?net.Connection
+	mu          sync.Mutex
+	cancelled   bool
+	sock_handle int = -1
 }
 
 fn (mut s ActiveStream) is_cancelled() bool {
@@ -722,24 +774,32 @@ fn (mut s ActiveStream) is_cancelled() bool {
 	return c
 }
 
-fn (mut s ActiveStream) set_conn(c net.Connection) {
+fn (mut s ActiveStream) set_sock_handle(sock int) {
 	s.mu.@lock()
 	already := s.cancelled
-	s.conn = c
-	s.mu.unlock()
-	if already {
-		mut cc := c
-		cc.close() or {}
+	if !already {
+		s.sock_handle = sock
 	}
+	s.mu.unlock()
+	if already && sock >= 0 {
+		net.shutdown(sock, net.ShutdownConfig{})
+	}
+}
+
+fn (mut s ActiveStream) clear_sock_handle() {
+	s.mu.@lock()
+	s.sock_handle = -1
+	s.mu.unlock()
 }
 
 fn (mut s ActiveStream) cancel() {
 	s.mu.@lock()
 	s.cancelled = true
-	mut c_opt := s.conn
+	h := s.sock_handle
+	s.sock_handle = -1
 	s.mu.unlock()
-	if mut c := c_opt {
-		c.close() or {}
+	if h >= 0 {
+		net.shutdown(h, net.ShutdownConfig{})
 	}
 }
 
@@ -780,11 +840,71 @@ pub fn http_stream_event_done() string {
 	return '{"kind":"Done"}'
 }
 
-pub fn http_stream_event_error(msg string) string {
-	return '{"kind":"Error","data":${json_quote(msg)}}'
+pub fn sanitize_utf8_lossy(s string) string {
+	if s.len == 0 {
+		return ''
+	}
+	mut dec := TextDecoder{}
+	return dec.push(s.bytes()) + dec.finish()
 }
 
-fn dial_stream_connection(parsed urllib.URL, timeout time.Duration) !net.Connection {
+pub fn http_stream_event_error(msg string) string {
+	return '{"kind":"Error","data":${json_quote(sanitize_utf8_lossy(msg))}}'
+}
+
+pub fn url_origin_key(parsed urllib.URL) string {
+	scheme := parsed.scheme.to_lower()
+	host := parsed.hostname().to_lower()
+	mut port_str := parsed.port()
+	if (scheme == 'https' && port_str == '443') || (scheme == 'http' && port_str == '80') {
+		port_str = ''
+	}
+	formatted_host := if host.contains(':') && !host.starts_with('[') {
+		'[${host}]'
+	} else {
+		host
+	}
+	if port_str.len > 0 {
+		return '${scheme}://${formatted_host}:${port_str}'
+	}
+	return '${scheme}://${formatted_host}'
+}
+
+pub fn same_http_origin(a urllib.URL, b urllib.URL) bool {
+	return url_origin_key(a) == url_origin_key(b)
+}
+
+pub fn strip_sensitive_redirect_headers(headers map[string]string) map[string]string {
+	mut out := map[string]string{}
+	for k, v in headers {
+		lk := k.to_lower().trim_space()
+		if lk in ['authorization', 'proxy-authorization', 'cookie', 'cookie2', 'x-api-key',
+			'x-goog-api-key', 'host'] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+pub fn stream_ssl_connect_config() !ssl.SSLConnectConfig {
+	env_file := os.getenv('SSL_CERT_FILE').trim_space()
+	if env_file != '' {
+		if !os.is_file(env_file) {
+			return error('SSL_CERT_FILE does not exist: ${env_file}')
+		}
+		return ssl.SSLConnectConfig{
+			verify:   env_file
+			validate: true
+		}
+	}
+	return ssl.SSLConnectConfig{
+		verify:   ''
+		validate: true
+	}
+}
+
+fn dial_stream_connection(parsed urllib.URL, timeout time.Duration) !(net.Connection, int) {
 	scheme := parsed.scheme.to_lower()
 	host := parsed.hostname()
 	port_str := parsed.port()
@@ -796,18 +916,17 @@ fn dial_stream_connection(parsed urllib.URL, timeout time.Duration) !net.Connect
 		80
 	}
 	if scheme == 'https' {
-		mut sconn := ssl.new_ssl_conn(ssl.SSLConnectConfig{
-			verify: ''
-		})!
+		ssl_cfg := stream_ssl_connect_config()!
+		mut sconn := ssl.new_ssl_conn(ssl_cfg)!
 		sconn.set_read_timeout(timeout)
 		sconn.set_write_timeout(timeout)
 		sconn.dial(host, port)!
-		return net.Connection(sconn)
+		return net.Connection(sconn), sconn.handle
 	}
 	mut tconn := net.dial_tcp('${host}:${port}')!
 	tconn.set_read_timeout(timeout)
 	tconn.set_write_timeout(timeout)
-	return net.Connection(tconn)
+	return net.Connection(tconn), tconn.sock.handle
 }
 
 fn write_all_conn(mut conn net.Connection, data []u8) ! {
@@ -913,127 +1032,141 @@ pub fn run_http_stream(input HttpStreamInput, emit StreamEmitFn) {
 	emit(http_stream_event_done())
 }
 
+fn execute_stream_hop(cur_url string, cur_method http.Method, cur_headers map[string]string, cur_body string, mut handle ActiveStream, emit StreamEmitFn, dur time.Duration) !(HttpResponseHead, urllib.URL, ?string) {
+	if handle.is_cancelled() {
+		return error('Stream cancelled.')
+	}
+	parsed := validate_external_url(cur_url)!
+	mut conn, sock := dial_stream_connection(parsed, dur)!
+	handle.set_sock_handle(sock)
+	defer {
+		handle.clear_sock_handle()
+		conn.close() or {}
+	}
+
+	// Build HTTP/1.1 request
+	mut req_path := if parsed.path.len > 0 { parsed.path } else { '/' }
+	if parsed.raw_query.len > 0 {
+		req_path = '${req_path}?${parsed.raw_query}'
+	}
+	host_hdr := parsed.host
+	mut sb := strings.new_builder(1024)
+	sb.write_string('${cur_method.str()} ${req_path} HTTP/1.1\r\n')
+	mut has_host := false
+	mut has_accept_enc := false
+	mut has_conn := false
+	mut has_len := false
+	for k, v in cur_headers {
+		if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
+			return error('Invalid characters in HTTP header.')
+		}
+		lk := k.to_lower()
+		if lk == 'host' {
+			has_host = true
+		} else if lk == 'accept-encoding' {
+			has_accept_enc = true
+		} else if lk == 'connection' {
+			has_conn = true
+		} else if lk == 'content-length' {
+			has_len = true
+		}
+		sb.write_string('${k}: ${v}\r\n')
+	}
+	if !has_host {
+		sb.write_string('Host: ${host_hdr}\r\n')
+	}
+	if !has_accept_enc {
+		sb.write_string('Accept-Encoding: identity\r\n')
+	}
+	if !has_conn {
+		sb.write_string('Connection: close\r\n')
+	}
+	if !has_len && cur_body.len > 0 {
+		sb.write_string('Content-Length: ${cur_body.len}\r\n')
+	}
+	sb.write_string('\r\n')
+	if cur_body.len > 0 {
+		sb.write_string(cur_body)
+	}
+	write_all_conn(mut conn, sb.str().bytes())!
+
+	// Read until \r\n\r\n
+	mut head_buf := []u8{cap: 4096}
+	mut rbuf := []u8{len: 8192}
+	mut body_start := -1
+	for {
+		if handle.is_cancelled() {
+			return error('Stream cancelled.')
+		}
+		n := conn.read(mut rbuf) or { return error('Failed reading response headers: ${err}') }
+		if n <= 0 {
+			return error('Connection closed before response headers completed.')
+		}
+		head_buf << rbuf[..n]
+		if head_buf.len > http_max_header_bytes {
+			return error('Response headers exceeded maximum size.')
+		}
+		s := head_buf.bytestr()
+		if idx := s.index('\r\n\r\n') {
+			body_start = idx + 4
+			break
+		}
+	}
+
+	head_str := head_buf[..body_start - 4].bytestr()
+	head, is_chunked, content_length := parse_response_head_bytes(head_str)!
+
+	// Handle redirects
+	if head.status in [u16(301), u16(302), u16(303), u16(307), u16(308)] {
+		if loc := find_header_value(head.headers, 'location') {
+			return head, parsed, loc
+		}
+	}
+
+	emit(http_stream_event_headers(head))
+	mut leftover := head_buf[body_start..].clone()
+
+	if cur_method == .head || head.status == 204 || head.status == 304 {
+		return head, parsed, none
+	}
+
+	if is_chunked {
+		stream_chunked_body(mut conn, mut handle, leftover, emit)!
+	} else if content_length >= 0 {
+		stream_fixed_body(mut conn, mut handle, leftover, u64(content_length), emit)!
+	} else {
+		stream_eof_body(mut conn, mut handle, leftover, emit)!
+	}
+	return head, parsed, none
+}
+
 fn execute_stream(input HttpStreamInput, mut handle ActiveStream, emit StreamEmitFn) ! {
 	mut cur_url := input.url
 	mut cur_method := parse_http_method(input.method)!
 	mut cur_body := input.body or { '' }
+	mut cur_headers := input.headers.clone()
 	timeout_ms := clamp_timeout_ms(input.timeout, http_default_stream_timeout_ms)
 	dur := time.Duration(timeout_ms) * time.millisecond
 
 	for redirect_idx := 0; redirect_idx <= http_max_redirects; redirect_idx++ {
-		if handle.is_cancelled() {
-			return error('Stream cancelled.')
-		}
-		parsed := validate_external_url(cur_url)!
-		mut conn := dial_stream_connection(parsed, dur)!
-		handle.set_conn(conn)
-		defer {
-			conn.close() or {}
-		}
-
-		// Build HTTP/1.1 request
-		mut req_path := if parsed.path.len > 0 { parsed.path } else { '/' }
-		if parsed.raw_query.len > 0 {
-			req_path = '${req_path}?${parsed.raw_query}'
-		}
-		host_hdr := parsed.host
-		mut sb := strings.new_builder(1024)
-		sb.write_string('${cur_method.str()} ${req_path} HTTP/1.1\r\n')
-		mut has_host := false
-		mut has_accept_enc := false
-		mut has_conn := false
-		mut has_len := false
-		for k, v in input.headers {
-			if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
-				return error('Invalid characters in HTTP header.')
+		head, parsed, loc_opt := execute_stream_hop(cur_url, cur_method, cur_headers,
+			cur_body, mut handle, emit, dur)!
+		if loc := loc_opt {
+			if redirect_idx == http_max_redirects {
+				return error('Too many redirects.')
 			}
-			lk := k.to_lower()
-			if lk == 'host' {
-				has_host = true
-			} else if lk == 'accept-encoding' {
-				has_accept_enc = true
-			} else if lk == 'connection' {
-				has_conn = true
-			} else if lk == 'content-length' {
-				has_len = true
+			next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
+			parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
+			resolved := next_url.resolve_reference(parsed_loc)!
+			if !same_http_origin(parsed, resolved) {
+				cur_headers = strip_sensitive_redirect_headers(cur_headers)
 			}
-			sb.write_string('${k}: ${v}\r\n')
-		}
-		if !has_host {
-			sb.write_string('Host: ${host_hdr}\r\n')
-		}
-		if !has_accept_enc {
-			sb.write_string('Accept-Encoding: identity\r\n')
-		}
-		if !has_conn {
-			sb.write_string('Connection: close\r\n')
-		}
-		if !has_len && cur_body.len > 0 {
-			sb.write_string('Content-Length: ${cur_body.len}\r\n')
-		}
-		sb.write_string('\r\n')
-		if cur_body.len > 0 {
-			sb.write_string(cur_body)
-		}
-		write_all_conn(mut conn, sb.str().bytes())!
-
-		// Read until \r\n\r\n
-		mut head_buf := []u8{cap: 4096}
-		mut rbuf := []u8{len: 8192}
-		mut body_start := -1
-		for {
-			if handle.is_cancelled() {
-				return error('Stream cancelled.')
+			cur_url = resolved.str()
+			if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
+				cur_method = .get
+				cur_body = ''
 			}
-			n := conn.read(mut rbuf) or { return error('Failed reading response headers: ${err}') }
-			if n <= 0 {
-				return error('Connection closed before response headers completed.')
-			}
-			head_buf << rbuf[..n]
-			if head_buf.len > http_max_header_bytes {
-				return error('Response headers exceeded maximum size.')
-			}
-			s := head_buf.bytestr()
-			if idx := s.index('\r\n\r\n') {
-				body_start = idx + 4
-				break
-			}
-		}
-
-		head_str := head_buf[..body_start - 4].bytestr()
-		head, is_chunked, content_length := parse_response_head_bytes(head_str)!
-
-		// Handle redirects
-		if head.status in [u16(301), u16(302), u16(303), u16(307), u16(308)] {
-			if loc := find_header_value(head.headers, 'location') {
-				if redirect_idx == http_max_redirects {
-					return error('Too many redirects.')
-				}
-				next_url := urllib.parse(cur_url) or { return error('Invalid redirect base URL.') }
-				parsed_loc := urllib.parse(loc) or { return error('Invalid redirect target URL.') }
-				resolved := next_url.resolve_reference(parsed_loc)!
-				cur_url = resolved.str()
-				if head.status in [u16(301), u16(302), u16(303)] && cur_method != .head {
-					cur_method = .get
-					cur_body = ''
-				}
-				continue
-			}
-		}
-
-		emit(http_stream_event_headers(head))
-		mut leftover := head_buf[body_start..].clone()
-
-		if cur_method == .head || head.status == 204 || head.status == 304 {
-			return
-		}
-
-		if is_chunked {
-			stream_chunked_body(mut conn, mut handle, leftover, emit)!
-		} else if content_length >= 0 {
-			stream_fixed_body(mut conn, mut handle, leftover, u64(content_length), emit)!
-		} else {
-			stream_eof_body(mut conn, mut handle, leftover, emit)!
+			continue
 		}
 		return
 	}
@@ -1072,11 +1205,22 @@ fn stream_eof_body(mut conn net.Connection, mut handle ActiveStream, initial []u
 		if handle.is_cancelled() {
 			return error('Stream cancelled.')
 		}
-		n := conn.read(mut buf) or { break }
+		n := conn.read(mut buf) or {
+			if handle.is_cancelled() {
+				return error('Stream cancelled.')
+			}
+			break
+		}
 		if n <= 0 {
+			if handle.is_cancelled() {
+				return error('Stream cancelled.')
+			}
 			break
 		}
 		emit(http_stream_event_chunk(buf[..n]))
+	}
+	if handle.is_cancelled() {
+		return error('Stream cancelled.')
 	}
 }
 

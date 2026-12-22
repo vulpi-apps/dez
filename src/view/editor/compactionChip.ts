@@ -13,7 +13,7 @@ import { measureLineHeights } from '../thread/editorMeasure'
 import { modelDisplayNames } from '../thread/modelChip'
 import { compactionBlockRange } from './compactionBlock'
 import { hiddenAssets, hiddenAssetsOfChips } from './hiddenAssets'
-import type { PictureChip } from './images'
+import { resolvedAppDir, type PictureChip } from './images'
 import { NO_FILTER, filterInTrack, keptAssetShown, keptListHeading, kindHasLength, lengthsToRead, shownRowIndex, type ClipLengths, type KeptAssetsFilter } from './keptAssetsFilter'
 import { renderKeptFilterBar } from './keptFilterBar'
 import { assetModelsChanged } from './lineBlocks'
@@ -89,10 +89,12 @@ const CLOSED: CompactionChipsOpen = { assets: false, summary: false }
  *  the preview box of a kept asset (assetPreview.ts), and the block mostly
  *  stays the same. The key is the whole block, as the rule of its linked
  *  paths is in its tag. */
-let lastNotes: { blockText: string, parts: ReturnType<typeof compactionNotesParts> } | null = null
+let lastNotes: { blockText: string, appDir: string | null | undefined, parts: ReturnType<typeof compactionNotesParts> } | null = null
 
-function notesParts(blockText: string, block: CompactionBlock): ReturnType<typeof compactionNotesParts> {
-  if (lastNotes?.blockText !== blockText) lastNotes = { blockText, parts: compactionNotesParts(block.notes, blockLinkedRule(block)) }
+function notesParts(blockText: string, block: CompactionBlock, appDir?: string | null): ReturnType<typeof compactionNotesParts> {
+  if (lastNotes?.blockText !== blockText || lastNotes.appDir !== appDir) {
+    lastNotes = { blockText, appDir, parts: compactionNotesParts(block.notes, blockLinkedRule(block), appDir) }
+  }
   return lastNotes.parts
 }
 
@@ -109,7 +111,7 @@ export function compactionChipData(state: EditorState): CompactionChipData | nul
   const rule = blockLinkedRule(block)
   const kept = hiddenAssets(state).filter((asset) => asset.owner.kind === 'compaction')
   const names = modelDisplayNames(state)
-  const { assets, summary } = notesParts(blockText, block)
+  const { assets, summary } = notesParts(blockText, block, resolvedAppDir(state))
   return {
     count: block.count,
     dropped: block.dropped ?? null,

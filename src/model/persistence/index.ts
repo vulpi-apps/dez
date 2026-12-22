@@ -85,8 +85,9 @@ export default sbp('sbp/selectors/register', {
   // hand so the history header stays correct while results are filtered.
   async 'dez.persistence/searchConversations' (query: string): Promise<ConversationSearchOutcome> {
     try {
+      const appDir = await sbp('dez.native/getAppDir') as string
       let files = await sbp('dez.native/listConversationFiles', false) as ConversationFile[]
-      const stale = new Set(staleConversationIds(files))
+      const stale = new Set(staleConversationIds(files, appDir))
       if (files.length > 0 && stale.size === files.length) {
         // Cold start (nothing usable cached): one full-content listing beats
         // N per-file invoke round-trips.
@@ -109,7 +110,7 @@ export default sbp('sbp/selectors/register', {
           return content === undefined ? [] : [{ ...file, content }]
         })
       }
-      return { total: files.length, results: searchConversationFiles(files, query) }
+      return { total: files.length, results: searchConversationFiles(files, query, appDir) }
     } catch (error) {
       console.error('Failed to search conversations:', error)
       throw error

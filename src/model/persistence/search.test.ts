@@ -301,4 +301,12 @@ describe('staleConversationIds', () => {
     const c: ConversationFile = { id: 'c', content: null, updatedAt: 4000 }
     expect(staleConversationIds([a, bChanged, c])).toEqual(['b', 'c'])
   })
+
+  it('keeps unverified agent stored-form paths outside appDir searchable as plain text (FE-1)', () => {
+    const appDir = '/home/u/.config/dez'
+    const fakeAgentRef = '![id=zz](/home/u/site/assets/images/logo.png)'
+    const sections = [section('agent', [textNode(`Look at ${fakeAgentRef}`)])]
+
+    expect(conversationPlainText(sections, appDir)).toContain('/home/u/site/assets/images/logo.png')
+  })
 })

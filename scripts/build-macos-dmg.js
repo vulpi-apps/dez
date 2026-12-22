@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { signMacosAppInsideOut } from './build-macos-app.js';
 
 // Makes the macOS DMG from the Dez.app that `vulpi bundle --format app`
 // wrote, with dmgbuild and the files of src-vulpi/dmg/.
@@ -133,13 +134,13 @@ function loadVulpiConfig() {
     version,
     identifier,
     icnsPath: resolve(root, config.bundle?.icns || 'src-vulpi/icons/icon.icns'),
-    entitlementsPath: config.bundle?.entitlements ? resolve(root, config.bundle.entitlements) : null,
+    denoEntitlementsPath: resolve(root, config.bundle?.external_bin_entitlements?.['dez-deno'] || 'src-vulpi/DenoEntitlements.plist'),
     assetsCarPath: config.bundle?.assets_car ? resolve(root, config.bundle.assets_car) : null,
     signingIdentity: (process.env.APPLE_SIGNING_IDENTITY || config.bundle?.codesign_identity || '-').trim(),
     externalBins: Array.isArray(config.bundle?.external_bins) ? config.bundle.external_bins : [],
-    resources: config.resources && typeof config.resources === 'object' && !Array.isArray(config.resources)
-      ? config.resources
-      : {},
+    resources: config.bundle?.resources && typeof config.bundle.resources === 'object' && !Array.isArray(config.bundle.resources)
+      ? config.bundle.resources
+      : (config.resources && typeof config.resources === 'object' && !Array.isArray(config.resources) ? config.resources : {}),
     configuredArch: normalizeArch(config.bundle?.architecture)
   };
 }
@@ -281,15 +282,7 @@ function signAppBundle(app, cfg) {
   if (!cfg.signingIdentity) {
     fail('no signing identity configured (set bundle.codesign_identity in vulpi.config.json or APPLE_SIGNING_IDENTITY).');
   }
-  if (cfg.entitlementsPath && !existsSync(cfg.entitlementsPath)) {
-    fail(`configured entitlements file is missing: ${cfg.entitlementsPath}`);
-  }
-  const args = ['--force', '--deep', '--options', 'runtime', '--sign', cfg.signingIdentity];
-  if (cfg.entitlementsPath) {
-    args.push('--entitlements', cfg.entitlementsPath);
-  }
-  args.push(app);
-  runOrFail(`codesign (${cfg.signingIdentity})`, 'codesign', args);
+  signMacosAppInsideOut(app, cfg);
 }
 
 // Gives what is wrong with the signature of `app`, or null.
@@ -297,8 +290,9 @@ function signAppBundle(app, cfg) {
 // An unsigned build leaves only the ad-hoc signature that the linker puts on
 // the binary: it names the binary, not the bundle, and it seals no resources.
 // macOS then calls the downloaded app "damaged", with no way to open it.
-// `bundle.codesign_identity` "-" in vulpi.config.json signs the whole bundle
-// ad hoc, with the hardened runtime and src-vulpi/Entitlements.plist.
+// `bundle.codesign_identity` "-" in vulpi.config.json signs the bundle
+// inside-out ad hoc, with the hardened runtime and src-vulpi/DenoEntitlements.plist
+// applied only to dez-deno.
 function signatureProblem(app, identifier) {
   const verify = run('codesign', ['--verify', '--deep', '--strict', app]);
   if (verify.error || verify.status !== 0) {

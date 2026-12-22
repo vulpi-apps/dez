@@ -22,8 +22,8 @@ export interface AssetExport {
 /** The Export of the image file at `path`, with the id `id`. A path that
  *  is not a stored one is a linked file, by the rule of the image
  *  references (`findImageReferences`). */
-export function imageExport(path: string, id: string | null): AssetExport {
-  return { id, kind: 'image', source: { kind: 'file', path, linked: !isImagePath(path) } }
+export function imageExport(path: string, id: string | null, appDir?: string | null): AssetExport {
+  return { id, kind: 'image', source: { kind: 'file', path, linked: !isImagePath(path, appDir) } }
 }
 
 /** The Export of the stored font file at `path` (the `src` of its tag),

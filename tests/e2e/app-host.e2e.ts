@@ -790,6 +790,11 @@ describe('apps in a conversation', () => {
     // The prompt shows over an expanded app. "Yes" ends the run, and takes
     // out the line of its card. The other card of the app stays, and tells
     // that the app is gone.
+    await browser.execute((sel: string) => {
+      document.querySelector(sel)?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    }, scratchPart('[data-action="expand"]'))
+    await browser.execute(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await waitForValue(browser, 'the expand control after No', () => isOnTop(browser, scratchPart('[data-action="expand"]')), true)
     await pointerClick(browser, scratchPart('[data-action="expand"]'))
     await waitForValue(browser, 'the expanded view', async () => (await shownAppFrames(browser)).map((frame) => frame.view), ['expanded'])
     await pointerClick(browser, scratchPart('[data-action="delete"]'))

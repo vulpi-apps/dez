@@ -43,10 +43,12 @@ function jobClip(id: string, jobId: string): string {
   })
 }
 
+const APP_DIR = '/home/u/.config/dez'
+
 // The place of `id` in a conversation of `sections`.
 function placeOf(sections: readonly Section[], id: string): AssetPlace | undefined {
-  const found = conversationAssets(sections).found.get(id)
-  return found && assetPlaces(sections, [found])[0]
+  const found = conversationAssets(sections, APP_DIR).found.get(id)
+  return found && assetPlaces(sections, [found], APP_DIR)[0]
 }
 
 describe('assetPlaces', () => {

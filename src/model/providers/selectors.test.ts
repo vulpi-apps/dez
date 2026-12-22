@@ -1179,10 +1179,28 @@ describe('images in chat streams', () => {
     expect(streamRequests).toEqual([])
   })
 
-  it('reads no file for an image of another Dez folder', async () => {
-    await expect(streamImage('/home/other/.config/dez/assets/images/red.png')).rejects.toThrow(MISSING_IMAGE('red.png'))
+  it('reads an external user-linked image under an .../assets/images/ path cleanly, and fails as a missing linked file when unreadable', async () => {
+    const externalLogo = '/home/u/site/assets/images/logo.png'
+    linkedImages = {
+      [externalLogo]: new File([STORED_IMAGE], 'logo.png', { type: 'image/png' }),
+    }
 
-    expect(imageReads).toEqual([])
+    await streamImage(externalLogo)
+
+    expect(imageReads).toStrictEqual([externalLogo])
+    expect(streamRequests).toHaveLength(1)
+    expect(JSON.parse(streamRequests[0].body as string).messages[0].content[1]).toEqual({
+      type: 'image_url',
+      image_url: { url: dataUrl('image/png', STORED_IMAGE) },
+    })
+
+    imageReads = []
+    streamRequests = []
+    await expect(streamImage('/home/other/.config/dez/assets/images/red.png')).rejects.toThrow(
+      'The image file red.png is gone or moved, or Dez cannot read it. Drop the image again, or remove its reference from the message.',
+    )
+
+    expect(imageReads).toEqual(['/home/other/.config/dez/assets/images/red.png'])
     expect(streamRequests).toEqual([])
   })
 
@@ -1848,10 +1866,24 @@ describe('media requests', () => {
     expect(streamRequests).toEqual([])
   })
 
-  it('reads no file of another Dez folder, and sends nothing', async () => {
-    await expect(generate({ kind: 'imageEdit', images: ['/home/other/.config/dez/assets/images/red.png'] })).rejects.toThrow(MISSING_IMAGE('red.png'))
+  it('reads an external user-linked image under .../assets/images/ cleanly in media requests, and fails when unreadable', async () => {
+    const externalLogo = '/home/u/site/assets/images/logo.png'
+    linkedImages = {
+      [externalLogo]: new File([STORED_IMAGE], 'logo.png', { type: 'image/png' }),
+    }
 
-    expect(imageReads).toEqual([])
+    await generate({ kind: 'imageEdit', images: [externalLogo] })
+
+    expect(imageReads).toStrictEqual([externalLogo])
+    expect(streamRequests).toHaveLength(1)
+
+    imageReads = []
+    streamRequests = []
+    await expect(generate({ kind: 'imageEdit', images: ['/home/other/.config/dez/assets/images/red.png'] })).rejects.toThrow(
+      'The image file red.png is gone or moved, or Dez cannot read it. Drop the image again, or remove its reference from the message.',
+    )
+
+    expect(imageReads).toEqual(['/home/other/.config/dez/assets/images/red.png'])
     expect(streamRequests).toEqual([])
   })
 

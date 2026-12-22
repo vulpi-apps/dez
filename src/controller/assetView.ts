@@ -532,7 +532,8 @@ export async function assetViewResult(
   context: Pick<ToolRunContext, 'model' | 'pictureBudget'>,
 ): Promise<Omit<ToolRunResult, 'isError'>> {
   const call = assetViewCall(args)
-  const assets = conversationAssets(sections)
+  const appDir = await sbp('dez.native/getAppDir') as string
+  const assets = conversationAssets(sections, appDir)
   const fonts = call.ids.filter((id) => assets.fonts.has(id))
   if (fonts.length > 0) throw new ToolError(fontNotViewedText(fonts))
   const unknown = call.ids.filter((id) => !assets.images.has(id) && !assets.clips.has(id))

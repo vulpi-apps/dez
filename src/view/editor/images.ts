@@ -1,10 +1,10 @@
 import sbp from '@sbp/sbp'
-import { StateField, type EditorState, type Extension, type Text } from '@codemirror/state'
+import { Facet, StateField, type EditorState, type Extension, type Text } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { imageExport, shownPictureExport } from '../../model/chat/assetExport'
 import { assetModel, earlierReplyJob } from '../../model/chat/assetModels'
 import { SENTINEL_CHAR, plainLiveText } from '../../model/chat/content'
-import { findImageReferences, imageExtension, imageMediaType, type ImageReference, type LinkedPathRule } from '../../model/chat/images'
+import { findImageReferences, imageExtension, imageMediaType, storedImageFile, type ImageReference, type LinkedPathRule } from '../../model/chat/images'
 import { shownPictureSize, type ShownPicture } from '../../model/chat/shownPictures'
 import { fileNameOf } from '../../utils/fileName'
 import { assetFactsText } from '../assetFacts'
@@ -22,9 +22,23 @@ import { HiddenAssetWidget, hiddenAssetOwnerKinds } from './hiddenAssets'
 import { hideIfZoomed, openImageZoom, zoomFollow, type ZoomRequest } from './imageZoom'
 import { assetModelsChanged, sectionRolesChanged } from './lineBlocks'
 import { pendingRanges, type DocRange } from './pendingRanges'
-import { endsOnSeparatorLine, sectionMemo, sectionSpans, sectionSpansField, startsOnSeparatorLine } from './sectionSpans'
+import { endsOnSeparatorLine, sectionSpans, sectionSpansField, startsOnSeparatorLine, type SectionKey } from './sectionSpans'
 import { trashIcon } from './svgIcon'
 import { tableRowStarts, type TableRowStarts } from './tables'
+
+type AppDirSource = (() => string | null) | string | null
+
+/** Supplies the app directory to the editor extensions (`markdownImages`,
+ *  `mentionChips`, `hiddenAssets`) so stored image paths in agent sections are
+ *  validated against `appDir`. */
+export const editorAppDir = Facet.define<AppDirSource, AppDirSource | undefined>({
+  combine: (values) => (values.length > 0 ? values[values.length - 1] : undefined),
+})
+
+export function resolvedAppDir(state: EditorState): string | null | undefined {
+  const source = state.facet(editorAppDir)
+  return typeof source === 'function' ? source() : source
+}
 
 interface ImageDecorations {
   /** In doc order. */
@@ -254,11 +268,12 @@ export function createImage(view: EditorView, { path, id, linked, model, earlier
   // change of it is a new widget (`ImageWidget.updateDOM`).
   const earlier = earlierJob === null ? null : earlierItem(view, placeNow, earlierJob)
   if (earlier) info.appendChild(earlier)
+  const appDir = resolvedAppDir(view.state)
   const actions = overlayPill('actions')
   const zoom = zoomButton(view, img, 'Zoom image', {
     path,
     id,
-    menu: { file: path, export: imageExport(path, id) },
+    menu: { file: path, export: imageExport(path, id, appDir) },
     shownIn: (state) => renderedImages(state).some((image) => image.path === path && image.id === id),
     // CodeMirror draws the image again after a rebuild of the tab.
     findSource: () => img.isConnected ? img : drawnImageOf(view, path, id),
@@ -309,15 +324,27 @@ export function createImage(view: EditorView, { path, id, linked, model, earlier
     wrapper.replaceChildren(box)
     measureLineHeights(view)
   })
-  img.src = sbp('dez.controller/images/displayUrl', path) as string
-  hideIfZoomed(view, img, path, id)
-  wrapper.append(img, overlayRow(info, actions))
+  const blockedStored = !linked && appDir !== undefined && (appDir === null || storedImageFile(path, appDir) === null)
+  if (blockedStored) {
+    naturalSizes.delete(path)
+    facts.remove()
+    zoom.remove()
+    const box = document.createElement('span')
+    box.className = 'dez-image-missing'
+    box.textContent = `Image not found: ${img.alt}`
+    box.append(info, actions)
+    wrapper.replaceChildren(box)
+  } else {
+    img.src = sbp('dez.controller/images/displayUrl', path) as string
+    hideIfZoomed(view, img, path, id)
+    wrapper.append(img, overlayRow(info, actions))
+  }
   // A context click on the image (or on its "Image not found" box) pops up
   // the asset menu. Its items are disabled while the box shows, as the
   // file is not there.
   addAssetMenu(view, wrapper, () => wrapper.querySelector('.dez-image-missing') !== null
     ? NO_ASSET_MENU
-    : { file: path, export: imageExport(path, id) })
+    : { file: path, export: imageExport(path, id, appDir) })
   return wrapper
 }
 
@@ -487,11 +514,11 @@ const NO_TEXT_IMAGES: readonly TextImage[] = []
  *  Markdown code is text. Left out: a reference with a marker inside it,
  *  and a reference on a line with a sentinel (a pill marker), whose widgets
  *  and atomic ranges must stay the only ones there. */
-function textImages(text: string, rule: LinkedPathRule): readonly TextImage[] {
+function textImages(text: string, rule: LinkedPathRule, appDir?: string | null): readonly TextImage[] {
   if (!text.includes('![')) return NO_TEXT_IMAGES
   const plain = plainLiveText(text)
   const images: TextImage[] = []
-  for (const reference of findImageReferences(plain.text, rule)) {
+  for (const reference of findImageReferences(plain.text, rule, { appDir })) {
     const from = plain.liveOffset(reference.from)
     // The offset of the last char, not of the char after the reference:
     // a marker right after the reference is not part of it.
@@ -506,9 +533,17 @@ function textImages(text: string, rule: LinkedPathRule): readonly TextImage[] {
   return images
 }
 
-// `textImages` of a section, kept by its key: a doc change reads again
-// only the sections that it changed.
-const sectionImages = sectionMemo(({ text, role }) => textImages(text, role))
+// `textImages` of a section, kept by its key and `appDir`: a doc change
+// reads again only the sections that it changed.
+const sectionImagesCache = new WeakMap<SectionKey, { appDir: string | null | undefined, images: readonly TextImage[] }>()
+
+function sectionImages(key: SectionKey, appDir?: string | null): readonly TextImage[] {
+  const kept = sectionImagesCache.get(key)
+  if (kept && kept.appDir === appDir) return kept.images
+  const images = textImages(key.text, key.role, appDir)
+  sectionImagesCache.set(key, { appDir, images })
+  return images
+}
 
 /** The image references that the editor shows as images, in doc order
  *  (`textImages` of each section, placed in the doc). With no
@@ -526,11 +561,12 @@ function findRenderedImages(state: EditorState): RenderedImage[] {
   // first one.
   let rowStarts: TableRowStarts | null = null
   const onTableRow = (lineStart: number): boolean => (rowStarts ??= tableRowStarts(state)).has(lineStart)
+  const appDir = resolvedAppDir(state)
   const images: RenderedImage[] = []
   const sections = state.field(sectionsField, false)
   if (!sections) {
     const section = { role: 'agent' as const }
-    for (const { image, lineFrom } of textImages(state.doc.toString(), section.role)) {
+    for (const { image, lineFrom } of textImages(state.doc.toString(), section.role, appDir)) {
       if (!onTableRow(lineFrom)) images.push({ image, section })
     }
     return images
@@ -538,7 +574,7 @@ function findRenderedImages(state: EditorState): RenderedImage[] {
   const spans = sectionSpans(state)
   spans.forEach(({ key, from: offset }, index) => {
     const section = sections[index]
-    const found = section ? sectionImages(key) : NO_TEXT_IMAGES
+    const found = section ? sectionImages(key, appDir) : NO_TEXT_IMAGES
     if (found.length === 0) return
     const startsOnSeparator = startsOnSeparatorLine(spans, index)
     const endsOnSeparator = endsOnSeparatorLine(spans, index)
@@ -701,6 +737,14 @@ export async function deleteImage(view: EditorView, from: number, path: string):
  *  (`protectedRanges` in `find.ts`). An image inside a selection looks
  *  selected (`assetSelection.ts`). The zoom of an image follows its
  *  reference (`zoomFollow`). The CSS is in `dezTheme`. */
-export function markdownImages(): Extension {
-  return [sectionSpansField, imageDecorationsField, pendingRanges(), assetOverlay(), zoomFollow, selectedAssetLook('dez-image', renderedImages)]
+export function markdownImages(appDir?: AppDirSource): Extension {
+  return [
+    ...(appDir === undefined ? [] : [editorAppDir.of(appDir)]),
+    sectionSpansField,
+    imageDecorationsField,
+    pendingRanges(),
+    assetOverlay(),
+    zoomFollow,
+    selectedAssetLook('dez-image', renderedImages),
+  ]
 }

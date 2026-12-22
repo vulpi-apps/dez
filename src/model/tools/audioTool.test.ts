@@ -48,6 +48,7 @@ describe('audioClipId', () => {
 })
 
 describe('audioClipOf', () => {
+  const APP_DIR = '/home/u/.config/dez'
   it('finds the newest audio tag with the id in the agent and the user sections', () => {
     const newer = { ...SONG, src: '/home/u/.config/dez/assets/generated/audio/b.mp3' }
     const pasted = { ...SONG, src: '/home/u/.config/dez/assets/audio/b.mp3', url: null }
@@ -57,19 +58,19 @@ describe('audioClipOf', () => {
       section('user', 'Again.'),
       section('agent', mediaTagText(newer)),
     ]
-    expect(audioClipOf(sections, 'b')).toMatchObject(newer)
-    expect(audioClipOf([...sections, section('user', `Cut this:\n${mediaTagText(pasted)}`)], 'b')).toMatchObject(pasted)
+    expect(audioClipOf(sections, 'b', APP_DIR)).toMatchObject(newer)
+    expect(audioClipOf([...sections, section('user', `Cut this:\n${mediaTagText(pasted)}`)], 'b', APP_DIR)).toMatchObject(pasted)
   })
 
   it('tells the model that an id names a video clip or an image', () => {
     const sections = [section('user', `Look: ${IMAGE}`), section('agent', mediaTagText(VIDEO))]
-    expect(refusal(() => audioClipOf(sections, 'c'))).toBe('@c is a video clip. The audio tool works on audio clips only.')
-    expect(refusal(() => audioClipOf(sections, 'a'))).toBe('@a is an image. The audio tool works on audio clips only.')
+    expect(refusal(() => audioClipOf(sections, 'c', APP_DIR))).toBe('@c is a video clip. The audio tool works on audio clips only.')
+    expect(refusal(() => audioClipOf(sections, 'a', APP_DIR))).toBe('@a is an image. The audio tool works on audio clips only.')
   })
 
   it('lists the audio clips, each once, for an id that names nothing', () => {
     const sections = [section('agent', `${mediaTagText(SONG)}\n${mediaTagText({ ...SONG, id: 'd' })}`), section('agent', mediaTagText(SONG))]
-    expect(refusal(() => audioClipOf(sections, 'e'))).toBe('No audio clip of this conversation has the id @e. Its audio clips are @b, @d: call again with one of these ids.')
+    expect(refusal(() => audioClipOf(sections, 'e', APP_DIR))).toBe('No audio clip of this conversation has the id @e. Its audio clips are @b, @d: call again with one of these ids.')
   })
 })
 
