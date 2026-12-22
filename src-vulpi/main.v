@@ -125,18 +125,8 @@ pub fn dez_all_command_names() []string {
 	]
 }
 
-fn dez_navigation_filter(target_url string, is_main_frame bool) bool {
-	if is_main_frame {
-		return allows_navigation(target_url)
-	}
-	trimmed := target_url.trim_space()
-	if trimmed.len == 0 || trimmed == 'about:blank' {
-		return true
-	}
-	return trimmed.starts_with('dezapp://localhost/')
-		|| trimmed == 'dezapp://localhost'
-		|| trimmed.starts_with('http://dezapp.localhost/')
-		|| trimmed == 'http://dezapp.localhost'
+fn dez_navigation_filter(target_url string, _is_main_frame bool) bool {
+	return allows_navigation(target_url)
 }
 
 fn register_dez_plugin_adapters(mut backend runtime.WebviewBackend, ads adapters.Adapters) {
@@ -268,7 +258,6 @@ fn build_dez_backend() !&runtime.WebviewBackend {
 		perms:                      perms
 		manifest_json:              manifest_json
 		async_workers:              4
-		allow_subframe_origins:     []string{}
 		navigation_allowlist:       nav_allow
 		allow_remote_navigation:    false
 		allow_insecure_http:        dev_origin == 'http://localhost:1420'

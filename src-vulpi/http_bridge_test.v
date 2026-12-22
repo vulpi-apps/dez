@@ -442,3 +442,74 @@ fn test_stream_and_download_strip_sensitive_headers_on_cross_origin_redirect() {
 	same_req2 := (<-same_req2_ch).to_lower()
 	assert same_req2.contains('authorization: bearer same-origin-token')
 }
+
+fn test_cancel_stream_no_fd_double_close_under_file_writes() {
+	tmp := setup_test_http_env('fd_race')
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+
+	for iter in 0 .. 10 {
+		stream_id := 's-fd-race-${iter}'
+		url := 'http://127.0.0.1:${port}/stream-${iter}'
+
+		// Server sends headers and first SSE chunk, then blocks open until shutdown/close.
+		spawn fn [mut listener] () {
+			mut c := listener.accept() or { return }
+			defer { c.close() or {} }
+			mut req := []u8{len: 4096}
+			_ = c.read(mut req) or { 0 }
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: start\n\n') or {}
+			for {
+				mut tmp_buf := []u8{len: 64}
+				rn := c.read(mut tmp_buf) or { break }
+				if rn <= 0 {
+					break
+				}
+			}
+		}()
+
+		mut cap := unsafe { g_test_stream_cap }
+		cap.mu.@lock()
+		cap.events.clear()
+		cap.mu.unlock()
+
+		done := chan bool{cap: 1}
+		spawn fn [stream_id, url, done] () {
+			run_http_stream(HttpStreamInput{
+				stream_id: stream_id
+				url:       url
+				method:    'POST'
+				body:      '{}'
+				timeout:   5000
+			}, capture_stream_ev)
+			done <- true
+		}()
+
+		// Cancel right as the first chunk arrives while stream thread is blocked in conn.read(),
+		// and concurrently save private conversation files that could otherwise reuse the socket fd.
+		for _ in 0 .. 100 {
+			cap.mu.@lock()
+			n_ev := cap.events.len
+			cap.mu.unlock()
+			if n_ev >= 2 {
+				break
+			}
+			time.sleep(5 * time.millisecond)
+		}
+
+		assert cancel_http_stream(stream_id)
+		for f_idx in 0 .. 20 {
+			save_conversation_file('conv_${iter}_${f_idx}', '{"iter":${iter},"idx":${f_idx}}')!
+		}
+		stream_done := <-done
+		assert stream_done
+
+		cap.mu.@lock()
+		evs := cap.events.clone()
+		cap.mu.unlock()
+		assert evs.any(it.contains('"kind":"Error"') && it.to_lower().contains('cancelled')), 'expected cancelled event, got ${evs}'
+	}
+}
